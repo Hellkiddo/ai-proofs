@@ -1,0 +1,22 @@
+# Caddy gets and renews the HTTPS certificate by itself (Let's Encrypt).
+# N8N_DOMAIN and ACME_EMAIL come from .env through docker-compose.yml.
+{
+	email {$ACME_EMAIL}
+}
+
+{$N8N_DOMAIN} {
+	encode zstd gzip
+
+	# reverse_proxy passes WebSocket upgrades through on its own (the n8n editor needs them).
+	# flush_interval -1 sends streamed replies to the browser at once instead of buffering.
+	reverse_proxy n8n:5678 {
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

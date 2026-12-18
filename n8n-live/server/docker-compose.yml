@@ -1,0 +1,74 @@
+# n8n + Caddy (automatic HTTPS) for the live demos.
+# Runs on its own server, at a subdomain such as n8n.example.com. Never point it at the
+# domain the main website lives on, or Caddy will take that site over.
+#
+# Settings come from .env next to this file (copy .env.example to .env and fill it in).
+#   docker compose up -d        start
+#   docker compose logs -f n8n  watch the logs
+#   docker compose pull && docker compose up -d   update after changing N8N_VERSION
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      N8N_DOMAIN: ${N8N_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - n8n
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2.49.9}
+    restart: unless-stopped
+    # No ports here: only Caddy can reach n8n, over the private Docker network.
+    expose:
+      - "5678"
+    environment:
+      # Where n8n lives. N8N_HOST is a host name, not a URL.
+      N8N_HOST: ${N8N_DOMAIN}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${N8N_DOMAIN}/
+      N8N_EDITOR_BASE_URL: https://${N8N_DOMAIN}/
+      N8N_PROXY_HOPS: "1"
+      N8N_SECURE_COOKIE: "true"
+
+      # Time zone for schedules, dates in workflows and the daily demo limits.
+      GENERIC_TIMEZONE: Asia/Dhaka
+      TZ: Asia/Dhaka
+
+      # Encrypts saved credentials (the Claude key). Keep a copy of .env somewhere safe:
+      # without this value a backup cannot open the credentials.
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+
+      # Privacy for public demos: keep no record of successful runs, so uploaded receipts
+      # and form answers are not stored. Failed runs are kept 7 days for debugging.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "true"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+
+      # Uploads: at most 5 MB per file.
+      N8N_FORMDATA_FILE_SIZE_MAX: "5"
+
+      # Hardening.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "true"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  caddy_data:
+  caddy_config:
+  n8n_data:
