@@ -1,0 +1,27 @@
+{
+  "store": "Maple & Co.",
+  "note": "A made-up home goods store used for this demo. Prices are in US dollars.",
+  "products": [
+    { "sku": "MC-101", "name": "Oak Cutting Board", "price": 48.00, "in_stock": true, "details": "Solid oak, 18 x 12 inches. Hand wash only." },
+    { "sku": "MC-102", "name": "Linen Table Runner", "price": 32.00, "in_stock": true, "details": "Natural flax linen, 14 x 90 inches. Machine washable, cold." },
+    { "sku": "MC-103", "name": "Ceramic Mug Set (4)", "price": 54.00, "in_stock": true, "details": "Four 12 oz stoneware mugs in sage. Dishwasher and microwave safe." },
+    { "sku": "MC-104", "name": "Beeswax Candle", "price": 22.00, "in_stock": true, "details": "Pure beeswax, about 40 hours burn time. Final sale once the wrap is opened." },
+    { "sku": "MC-105", "name": "Walnut Side Table", "price": 289.00, "in_stock": false, "details": "Solid walnut, 22 inches tall. Back in stock in about 3 weeks. 1-year warranty." },
+    { "sku": "MC-106", "name": "Wool Throw Blanket", "price": 118.00, "in_stock": true, "details": "Merino wool, 50 x 70 inches, oatmeal. Dry clean only." },
+    { "sku": "MC-107", "name": "Cast Iron Skillet 10\"", "price": 64.00, "in_stock": true, "details": "Pre-seasoned, 10 inches. Works on induction." },
+    { "sku": "MC-108", "name": "Glass Storage Jars (3)", "price": 39.00, "in_stock": true, "details": "Borosilicate glass with bamboo lids: 0.5, 1 and 1.5 litres." },
+    { "sku": "MC-109", "name": "Rattan Laundry Basket", "price": 76.00, "in_stock": false, "details": "Hand-woven rattan with a cotton liner. Back in stock in about 2 weeks." },
+    { "sku": "MC-110", "name": "Cotton Bath Towel Set", "price": 68.00, "in_stock": true, "details": "Two bath towels and two hand towels, Turkish cotton, white." },
+    { "sku": "MC-111", "name": "Brass Table Lamp", "price": 145.00, "in_stock": true, "details": "Brushed brass with a linen shade. Bulb included. 1-year warranty." },
+    { "sku": "MC-112", "name": "Gift Card", "price": 50.00, "in_stock": true, "details": "Digital gift card sent by email. Also sold in 25 and 100 dollar amounts. Never expires." }
+  ],
+  "policies": {
+    "shipping": "We ship within the United States only. Standard shipping costs $5.95 and takes 3-5 business days. Standard shipping is free on orders of $75 or more. Express shipping costs $14.95 and takes 1-2 business days. Orders placed before 1 pm Eastern on a business day leave the same day.",
+    "returns": "Unused items in their original packaging can be returned within 30 days of delivery. Return shipping is free with the prepaid label we email you. Refunds go back to the original payment method within 5-7 business days after the return arrives. Opened candles and gift cards are final sale.",
+    "warranty": "Furniture and lamps (the Walnut Side Table and the Brass Table Lamp) have a 1-year warranty against defects. Send a photo of the problem and a person on our team will arrange a repair or replacement.",
+    "payment": "We accept Visa, Mastercard, American Express, PayPal, Apple Pay and Maple & Co. gift cards. We do not offer payment plans and do not take orders by phone.",
+    "hours": "Our support team answers Monday to Friday, 9 am to 5 pm Eastern. This assistant answers any time and passes anything it cannot settle to the team.",
+    "discounts": "We do not have any discount codes running right now. Sign up for the newsletter to hear about sales first."
+  },
+  "extra_prices": [5.95, 14.95, 75, 25, 100]
+}

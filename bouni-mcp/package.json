@@ -1,0 +1,20 @@
+{
+  "name": "bouni-mcp",
+  "version": "1.0.0",
+  "description": "Read-only MCP server that lets Claude answer questions about a Bouni online shop",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}

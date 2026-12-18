@@ -1,0 +1,19 @@
+{
+  "name": "ai-app-security-audit",
+  "version": "1.0.0",
+  "description": "Security audit of a sample AI-built web app: 10 problems, proof for each, and the fixes",
+  "scripts": {
+    "test": "node --test",
+    "start:vulnerable": "node -e \"require('./src/vulnerable').createApp().listen(3001,'127.0.0.1',()=>console.log('http://127.0.0.1:3001  (local only)'))\"",
+    "start:fixed": "node -e \"require('./src/fixed').createApp().listen(3002,'127.0.0.1',()=>console.log('http://127.0.0.1:3002'))\""
+  },
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^4.22.3"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}

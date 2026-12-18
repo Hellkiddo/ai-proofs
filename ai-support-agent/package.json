@@ -1,0 +1,19 @@
+{
+  "name": "ai-support-agent",
+  "version": "1.0.0",
+  "description": "Customer support agent on Claude with a 40-question eval, a price guard and n8n logging",
+  "scripts": {
+    "test": "node --test",
+    "eval": "node eval/run.js",
+    "chat": "node src/chat.js"
+  },
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}

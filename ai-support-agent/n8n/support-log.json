@@ -1,0 +1,92 @@
+{
+  "name": "Support agent: log to Sheet, alert on hand-off",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-log",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1f0c6b2-0001-4c55-9a11-000000000001",
+      "name": "Conversation in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "credentials": { "httpHeaderAuth": { "id": "", "name": "Support webhook secret" } }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "url", "value": "PASTE_YOUR_GOOGLE_SHEET_URL" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "time": "={{ $json.body.time }}",
+            "question": "={{ $json.body.question }}",
+            "answer": "={{ $json.body.answer }}",
+            "escalated": "={{ $json.body.escalated }}",
+            "reason": "={{ $json.body.reason }}",
+            "summary": "={{ $json.body.summary }}",
+            "flags": "={{ $json.body.flags }}",
+            "tools": "={{ $json.body.tools }}",
+            "model": "={{ $json.body.model }}",
+            "tokens": "={{ $json.body.tokens }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "a1f0c6b2-0002-4c55-9a11-000000000002",
+      "name": "Add row to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [260, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": { "googleSheetsOAuth2Api": { "id": "", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "conditions": [
+            { "id": "c1", "leftValue": "={{ $('Conversation in').item.json.body.escalated }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1f0c6b2-0003-4c55-9a11-000000000003",
+      "name": "Needs a person?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [520, 0]
+    },
+    {
+      "parameters": {
+        "chatId": "PASTE_YOUR_TELEGRAM_CHAT_ID",
+        "text": "=🙋 Customer needs a person ({{ $('Conversation in').item.json.body.reason }})\n\n{{ $('Conversation in').item.json.body.summary }}\n\nQ: {{ $('Conversation in').item.json.body.question }}\nFlags: {{ $('Conversation in').item.json.body.flags || 'none' }}",
+        "additionalFields": { "appendAttribution": false }
+      },
+      "id": "a1f0c6b2-0004-4c55-9a11-000000000004",
+      "name": "Telegram alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [780, -80],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": { "telegramApi": { "id": "", "name": "Telegram bot" } }
+    }
+  ],
+  "connections": {
+    "Conversation in": { "main": [[{ "node": "Add row to Sheet", "type": "main", "index": 0 }]] },
+    "Add row to Sheet": { "main": [[{ "node": "Needs a person?", "type": "main", "index": 0 }]] },
+    "Needs a person?": { "main": [[{ "node": "Telegram alert", "type": "main", "index": 0 }], []] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
