@@ -1,0 +1,347 @@
+{
+  "name": "Shop 3 · Daily sales report",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shop/order-event",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000030",
+      "name": "Order event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        -100
+      ],
+      "webhookId": "7d1a3c20-5b00-4c00-9000-000000000005",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Shop webhook secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\nfunction orderEvent(body, sd, S, now) {\n  sd.days = sd.days || {};\n  sd.seen = sd.seen || {};\n  const type = String(body && body.type || '');\n  const id = cleanId(body && body.order_id);\n  const total = amount(body && body.total);\n  if (!EVENT_TYPES.includes(type) || !id || total == null) return reply(400, { ok: false, error: `type (${EVENT_TYPES.join('/')}), order_id and total are required` });\n  const key = type + ':' + id;\n  if (sd.seen[key]) return reply(200, { ok: true, duplicate: true });\n  sd.seen[key] = now;\n  const day = dhaka(now).day;\n  const d = sd.days[day] = sd.days[day] || emptyDay();\n  if (type === 'created') { d.orders += 1; d.sales += total; }\n  if (type === 'delivered') {\n    d.delivered += 1;\n    d.deliveredSales += total;\n    const cost = amount(body.cost);\n    if (cost != null) { d.profit += total - cost; d.costKnown += 1; }\n  }\n  if (type === 'returned') d.returned += 1;\n  if (type === 'cancelled') d.cancelled += 1;\n  for (const k of Object.keys(sd.seen)) if (now - sd.seen[k] > 40 * DAY) delete sd.seen[k];\n  for (const k of Object.keys(sd.days)) if (k < dhaka(now - 40 * DAY).day) delete sd.days[k];\n  return reply(200, { ok: true });\n}\n\nfunction emptyDay() {\n  return { orders: 0, sales: 0, delivered: 0, deliveredSales: 0, profit: 0, costKnown: 0, returned: 0, cancelled: 0 };\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nreturn [{ json: orderEvent($input.first().json.body, sd, S, now) }];"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000031",
+      "name": "Count it",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000032",
+      "name": "Answer Order event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        480,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return ($input.first().json.outbox || []).map((m) => ({ json: m }));"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000033",
+      "name": "Messages Order event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 23,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000034",
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\nfunction salesReport(sd, S, now) {\n  const days = sd.days || {};\n  const today = dhaka(now).day;\n  const d = days[today] || emptyDay();\n  const y = days[dhaka(now - DAY).day];\n  const L = S.language === 'bn'\n    ? { orders: 'অর্ডার', delivered: 'ডেলিভারি', returned: 'রিটার্ন', cancelled: 'বাতিল', rate: 'রিটার্ন রেট', profit: 'ডেলিভারি হওয়া অর্ডারে লাভ', vs: 'গতকালের চেয়ে', none: 'আজ কোনো অর্ডার আসেনি।', noCost: 'লাভ দেখতে অর্ডারের সাথে cost পাঠান।' }\n    : { orders: 'Orders', delivered: 'Delivered', returned: 'Returned', cancelled: 'Cancelled', rate: 'Return rate', profit: 'Profit on delivered', vs: 'vs yesterday', none: 'No orders today.', noCost: 'Send cost with delivered orders to see profit.' };\n  const lines = [`📊 ${S.shopName} · ${fmtDhaka(now).split(',')[0]}`];\n  if (!d.orders && !d.delivered && !d.returned && !d.cancelled) return [tg(lines[0] + '\\n' + L.none, S)];\n  let change = '';\n  if (y && y.sales > 0) {\n    const pct = Math.round(((d.sales - y.sales) / y.sales) * 100);\n    change = `  ${pct >= 0 ? '▲' : '▼'} ${Math.abs(pct)}% ${L.vs}`;\n  }\n  lines.push(`${L.orders}: ${d.orders} (${money(d.sales, S.language)})${change}`);\n  lines.push(`${L.delivered}: ${d.delivered} (${money(d.deliveredSales, S.language)})`);\n  lines.push(`${L.returned}: ${d.returned} · ${L.cancelled}: ${d.cancelled}`);\n  if (d.delivered + d.returned > 0) lines.push(`${L.rate}: ${Math.round((d.returned / (d.delivered + d.returned)) * 100)}%`);\n  if (d.delivered > 0) lines.push(d.costKnown === d.delivered ? `${L.profit}: ${money(d.profit, S.language)}` : L.noCost);\n  return [tg(lines.join('\\n'), S)];\n}\n\nfunction emptyDay() {\n  return { orders: 0, sales: 0, delivered: 0, deliveredSales: 0, profit: 0, costKnown: 0, returned: 0, cancelled: 0 };\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nreturn salesReport(sd, S, now).map((m) => ({ json: m }));"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000035",
+      "name": "Write report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sms",
+              "leftValue": "={{ $json.channel }}",
+              "rightValue": "sms",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000036",
+      "name": "SMS?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://bulksmsbd.net/api/smsapi",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.to }}"
+            },
+            {
+              "name": "senderid",
+              "value": "PASTE_YOUR_SENDER_ID"
+            },
+            {
+              "name": "type",
+              "value": "text"
+            },
+            {
+              "name": "message",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000037",
+      "name": "Send SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "",
+          "name": "SMS gateway key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\n// The gateway refused or timed out twice: tell the owner so they can call instead.\nconst m = $('SMS?').item.json;\nreturn { json: tg('⚠️ SMS not sent to ' + maskPhone(m.to) + '. Please call. Message was:\\n' + m.text, S) };"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000038",
+      "name": "SMS failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000039",
+      "name": "Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1480,
+        40
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Order event": {
+      "main": [
+        [
+          {
+            "node": "Count it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count it": {
+      "main": [
+        [
+          {
+            "node": "Answer Order event",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Messages Order event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Messages Order event": {
+      "main": [
+        [
+          {
+            "node": "SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write report": {
+      "main": [
+        [
+          {
+            "node": "SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SMS?": {
+      "main": [
+        [
+          {
+            "node": "Send SMS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send SMS": {
+      "main": [
+        [],
+        [
+          {
+            "node": "SMS failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SMS failed": {
+      "main": [
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "The shop sends created / delivered / returned / cancelled events. Every night Telegram gets orders, sales, returns, return rate and profit, compared with yesterday."
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "shopName": "GadgetBari",
+  "shopUrl": "https://gadgetbari.com",
+  "n8nUrl": "https://n8n.example.com/",
+  "telegramChatId": "PASTE_YOUR_TELEGRAM_CHAT_ID",
+  "testMode": true,
+  "language": "en",
+  "quietFrom": 21,
+  "quietTo": 9,
+  "sms": { "url": "https://bulksmsbd.net/api/smsapi", "senderId": "PASTE_YOUR_SENDER_ID" },
+  "cod": { "remindAfterH": 2, "flagAfterH": 6 },
+  "cart": { "afterMin": 60, "maxAgeH": 24, "perPhoneDays": 7 },
+  "report": { "hour": 23 },
+  "review": { "afterH": 48, "perPhoneDays": 30, "url": "https://gadgetbari.com/review" },
+  "booking": { "dayBefore": true, "twoHours": true }
+}

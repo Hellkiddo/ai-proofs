@@ -1,0 +1,452 @@
+{
+  "name": "Shop 4 · Review request",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shop/order-delivered",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000040",
+      "name": "Order delivered",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        -200
+      ],
+      "webhookId": "7d1a3c20-5b00-4c00-9000-000000000006",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Shop webhook secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\nfunction delivered(body, sd, S, now) {\n  sd.reviews = sd.reviews || {};\n  const id = cleanId(body && body.order_id);\n  const phone = normPhone(body && body.phone);\n  if (!id || !phone) return reply(400, { ok: false, error: 'order_id and phone are required' });\n  if (!sd.reviews[id]) sd.reviews[id] = { at: now, phone, name: clean(body.name, 30), sent: false, returned: false };\n  prune(sd.reviews, 'at', 10 * DAY, now);\n  return reply(200, { ok: true });\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nreturn [{ json: delivered($input.first().json.body, sd, S, now) }];"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000041",
+      "name": "Save delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000042",
+      "name": "Answer Order delivered",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        480,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return ($input.first().json.outbox || []).map((m) => ({ json: m }));"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000043",
+      "name": "Messages Order delivered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shop/order-returned",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000044",
+      "name": "Order returned",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        120
+      ],
+      "webhookId": "7d1a3c20-5b00-4c00-9000-000000000007",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Shop webhook secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\nfunction returned(body, sd) {\n  sd.reviews = sd.reviews || {};\n  const id = cleanId(body && body.order_id);\n  if (id && sd.reviews[id]) sd.reviews[id].returned = true;\n  return reply(200, { ok: true });\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nreturn [{ json: returned($input.first().json.body, sd) }];"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000045",
+      "name": "Skip returned",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000046",
+      "name": "Answer Order returned",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        480,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return ($input.first().json.outbox || []).map((m) => ({ json: m }));"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000047",
+      "name": "Messages Order returned",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000048",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\nfunction reviewCheck(sd, S, now) {\n  sd.reviews = sd.reviews || {};\n  sd.asked = sd.asked || {};\n  const out = [];\n  if (quiet(now, S)) return out;\n  for (const [id, r] of Object.entries(sd.reviews)) {\n    if (r.sent || r.returned) continue;\n    const age = now - r.at;\n    if (age < S.review.afterH * HOUR || age > S.review.afterH * HOUR + 2 * DAY) continue;\n    if (now - (sd.asked[r.phone] || 0) < S.review.perPhoneDays * DAY) { r.sent = 'skipped'; continue; }\n    r.sent = true;\n    sd.asked[r.phone] = now;\n    const hi = r.name && /^[A-Za-z .]+$/.test(r.name) ? ', ' + r.name.split(' ')[0] : '';\n    const text = S.language === 'bn'\n      ? `${S.shopName}: অর্ডার #${id} এর জন্য ধন্যবাদ! ছোট একটা রিভিউ দিলে খুব উপকার হয়: ${S.review.url}`\n      : `${S.shopName}: thanks for your order #${id}${hi}! A short review helps us a lot: ${S.review.url}`;\n    out.push(sms(r.phone, text, S));\n  }\n  for (const p of Object.keys(sd.asked)) if (now - sd.asked[p] > 60 * DAY) delete sd.asked[p];\n  prune(sd.reviews, 'at', 10 * DAY, now);\n  return out;\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nreturn reviewCheck(sd, S, now).map((m) => ({ json: m }));"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000049",
+      "name": "Ask for reviews",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sms",
+              "leftValue": "={{ $json.channel }}",
+              "rightValue": "sms",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000050",
+      "name": "SMS?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://bulksmsbd.net/api/smsapi",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.to }}"
+            },
+            {
+              "name": "senderid",
+              "value": "PASTE_YOUR_SENDER_ID"
+            },
+            {
+              "name": "type",
+              "value": "text"
+            },
+            {
+              "name": "message",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000051",
+      "name": "Send SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "",
+          "name": "SMS gateway key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Settings: edit settings.json and run \"node build.js\", or change them here.\nconst S = {\n  \"shopName\": \"GadgetBari\",\n  \"shopUrl\": \"https://gadgetbari.com\",\n  \"n8nUrl\": \"https://n8n.example.com/\",\n  \"telegramChatId\": \"PASTE_YOUR_TELEGRAM_CHAT_ID\",\n  \"testMode\": true,\n  \"language\": \"en\",\n  \"quietFrom\": 21,\n  \"quietTo\": 9,\n  \"sms\": {\n    \"url\": \"https://bulksmsbd.net/api/smsapi\",\n    \"senderId\": \"PASTE_YOUR_SENDER_ID\"\n  },\n  \"cod\": {\n    \"remindAfterH\": 2,\n    \"flagAfterH\": 6\n  },\n  \"cart\": {\n    \"afterMin\": 60,\n    \"maxAgeH\": 24,\n    \"perPhoneDays\": 7\n  },\n  \"report\": {\n    \"hour\": 23\n  },\n  \"review\": {\n    \"afterH\": 48,\n    \"perPhoneDays\": 30,\n    \"url\": \"https://gadgetbari.com/review\"\n  },\n  \"booking\": {\n    \"dayBefore\": true,\n    \"twoHours\": true\n  }\n};\nconst HOUR = 3600000;\nconst DAY = 86400000;\nconst EVENT_TYPES = [\"created\",\"delivered\",\"returned\",\"cancelled\"];\n\nfunction dhaka(now) {\n  const d = new Date(now + 6 * HOUR);\n  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCMinutes(), date: d };\n}\n\nfunction fmtDhaka(ts) {\n  const d = new Date(ts + 6 * 3600 * 1000);\n  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];\n  let h = d.getUTCHours();\n  const ap = h >= 12 ? 'PM' : 'AM';\n  h = h % 12 || 12;\n  return `${d.getUTCDate()} ${mon}, ${h}:${String(d.getUTCMinutes()).padStart(2, '0')} ${ap}`;\n}\n\nfunction quiet(now, S) {\n  const h = dhaka(now).hour;\n  return S.quietFrom > S.quietTo ? (h >= S.quietFrom || h < S.quietTo) : (h >= S.quietFrom && h < S.quietTo);\n}\n\nfunction normPhone(raw) {\n  const d = String(raw == null ? '' : raw).replace(/[\\s\\-().]/g, '').replace(/^\\+/, '');\n  const m = d.match(/^(?:88)?(01[3-9]\\d{8})$/);\n  return m ? '88' + m[1] : null;\n}\n\nfunction maskPhone(p) {\n  const n = String(p || '').replace(/^88/, '');\n  return n.length === 11 ? n.slice(0, 3) + '•••••' + n.slice(8) : '?';\n}\n\nfunction clean(s, max) {\n  return String(s == null ? '' : s).replace(/[\\u0000-\\u001f<>]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\nfunction cleanId(s) {\n  const v = String(s == null ? '' : s).trim();\n  return /^[A-Za-z0-9_\\-#]{1,40}$/.test(v) ? v.replace(/^#/, '') : null;\n}\n\nfunction amount(v) {\n  const t = String(v == null ? '' : v).replace(/[,৳\\s]|Tk/gi, '');\n  if (!t) return null;\n  const n = Number(t);\n  return Number.isFinite(n) && n >= 0 && n < 1e8 ? Math.round(n) : null;\n}\n\nfunction money(n, lang) {\n  const s = Math.round(n).toLocaleString('en-US');\n  return lang === 'bn' ? '৳' + s : 'Tk ' + s;\n}\n\nfunction okLink(url, base) {\n  const u = String(url || '').trim();\n  if (!/^https:\\/\\/[^\\s<>\"]+$/.test(u) || u.length > 200) return null;\n  const host = (x) => x.replace(/^https:\\/\\//, '').split(/[/?#]/)[0].toLowerCase().replace(/^www\\./, '');\n  return host(u) === host(base) ? u : null;\n}\n\nfunction smsParts(text) {\n  const t = String(text);\n  const gsm = /^[A-Za-z0-9 \\r\\n@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!\"#¤%&'()*+,\\-./:;<=>?¡ÄÖÑÜ§¿äöñüà]*$/.test(t);\n  const len = gsm ? t.length : Array.from(t).length;\n  const [one, many] = gsm ? [160, 153] : [70, 67];\n  return len <= one ? 1 : Math.ceil(len / many);\n}\n\nfunction sms(to, text, S) {\n  if (S.testMode) return { channel: 'telegram', chatId: S.telegramChatId, text: `🧪 SMS to ${maskPhone(to)} (${smsParts(text)} part):\\n${text}` };\n  return { channel: 'sms', to, text, chatId: S.telegramChatId };\n}\n\nfunction tg(text, S) {\n  return { channel: 'telegram', chatId: S.telegramChatId, text };\n}\n\nfunction reply(code, body, outbox) {\n  return { code, body, outbox: outbox || [] };\n}\n\nfunction prune(map, field, maxAge, now) {\n  for (const k of Object.keys(map)) if (!(now - map[k][field] < maxAge)) delete map[k];\n}\n\n// Kept between runs of the active workflow (not when you press \"Test workflow\").\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\n\n// The gateway refused or timed out twice: tell the owner so they can call instead.\nconst m = $('SMS?').item.json;\nreturn { json: tg('⚠️ SMS not sent to ' + maskPhone(m.to) + '. Please call. Message was:\\n' + m.text, S) };"
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000052",
+      "name": "SMS failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7d1a3c20-0000-4000-8000-000000000053",
+      "name": "Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1480,
+        40
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Order delivered": {
+      "main": [
+        [
+          {
+            "node": "Save delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save delivery": {
+      "main": [
+        [
+          {
+            "node": "Answer Order delivered",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Messages Order delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Messages Order delivered": {
+      "main": [
+        [
+          {
+            "node": "SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order returned": {
+      "main": [
+        [
+          {
+            "node": "Skip returned",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip returned": {
+      "main": [
+        [
+          {
+            "node": "Answer Order returned",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Messages Order returned",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Messages Order returned": {
+      "main": [
+        [
+          {
+            "node": "SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Ask for reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for reviews": {
+      "main": [
+        [
+          {
+            "node": "SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SMS?": {
+      "main": [
+        [
+          {
+            "node": "Send SMS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send SMS": {
+      "main": [
+        [],
+        [
+          {
+            "node": "SMS failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SMS failed": {
+      "main": [
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Two days after delivery the buyer gets one SMS with the review link. Never after a return, never twice to a phone in a month, never at night."
+  }
+}
