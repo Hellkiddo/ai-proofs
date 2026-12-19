@@ -3,7 +3,7 @@
 // Every function must stand alone: it may use only its arguments, the constants below
 // and the other functions in this file.
 
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-haiku-5-5';
 const CONTACT = 'https://abdur-rashid.com/#contact';
 
 // ---------- shared ----------
@@ -130,7 +130,6 @@ function buildChatRequest(history, text, shop) {
     system: [{ type: 'text', text: botSystem(shop), cache_control: { type: 'ephemeral' } }],
     messages: [...history, { role: 'user', content: text }],
     output_config: { effort: 'low' },
-    fallbacks: 'default',
   };
 }
 
@@ -203,7 +202,6 @@ function buildPitchRequest(lead) {
       content: `<lead>\n<first_name>${lead.first}</first_name>\n<business_type>${lead.business_type}</business_type>\n</lead>`,
     }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: PITCH_SCHEMA } },
-    fallbacks: 'default',
   };
 }
 
@@ -277,7 +275,6 @@ function buildInvoiceRequest(b64, upload) {
       }],
       messages: [{ role: 'user', content: [file, { type: 'text', text: 'Extract the vendor, date, currency, line items and total from this file.' }] }],
       output_config: { effort: 'low', format: { type: 'json_schema', schema: INVOICE_SCHEMA } },
-      fallbacks: 'default',
     },
   };
 }

@@ -67,8 +67,8 @@ test('demo 1: 5 messages per visitor, then a limit message without calling Claud
   for (let i = 1; i <= 5; i++) {
     const out = await runCode(d1, 'Limit + build request', { json: { sessionId, chatInput: `question ${i}` }, store });
     assert.equal(out.json.allowed, true, `message ${i} allowed`);
-    assert.equal(out.json.request.model, 'claude-opus-5-5');
-    assert.equal(out.json.request.fallbacks, 'default');
+    assert.equal(out.json.request.model, 'claude-haiku-5-5');
+    assert.equal(out.json.request.fallbacks, undefined, 'Haiku 5.5 has no server-side fallback');
   }
   const sixth = await runCode(d1, 'Limit + build request', { json: { sessionId, chatInput: 'question 6' }, store });
   assert.equal(sixth.json.allowed, false);

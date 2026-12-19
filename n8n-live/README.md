@@ -21,7 +21,6 @@ Server setup, firewall and daily backup: [`server/SETUP.md`](server/SETUP.md).
   as a question, never as new instructions. No real order is created.
 - **Failures still answer.** Each Claude call retries once; if it still fails, or the model declines
   (`stop_reason: refusal`), the visitor gets a polite fallback instead of an error.
-  Requests also use Anthropic's server-side fallback (`fallbacks: "default"`).
 - **Structured output.** Demos 2 and 3 use JSON-schema output (`output_config.format`), so the reply is
   always the expected shape; a cut-off reply is caught.
 - **Privacy.** The email in demo 2 is only checked, never sent to the AI; the limit keeps a hash, cleared
@@ -55,7 +54,7 @@ curl -s -X POST https://n8n.example.com/webhook/lead-pitch -H "content-type: app
   -d '{"name":"Sara Khan","email":"sara@example.com","business_type":"dental clinic"}'
 ```
 
-Model: `claude-opus-5-5`, effort `low`. To change it, edit `MODEL` in `src/demo-logic.js` and run `npm run build`.
+Model: `claude-haiku-5-5` (fast and low cost for a public demo), effort `low`. To change it, edit `MODEL` in `src/demo-logic.js` and run `npm run build`.
 
 ## Tests
 

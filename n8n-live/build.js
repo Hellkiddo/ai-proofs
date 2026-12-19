@@ -40,7 +40,6 @@ const claude = (name, position, timeout) => node(name, 'n8n-nodes-base.httpReque
   sendHeaders: true,
   headerParameters: { parameters: [
     { name: 'anthropic-version', value: '2023-06-01' },
-    { name: 'anthropic-beta', value: 'server-side-fallback-2026-07-01' },
   ] },
   sendBody: true,
   specifyBody: 'json',
