@@ -65,6 +65,13 @@ services:
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_VERSION_NOTIFICATIONS_ENABLED: "true"
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # The public REST API and its docs page are not used here; the editor has its own login.
+      N8N_PUBLIC_API_DISABLED: "true"
+      N8N_PUBLIC_API_SWAGGERUI_DISABLED: "true"
+
+      # At most 10 public runs at once; more wait in line instead of all loading files into memory
+      # together, so a burst of visitors slows the demos down a little instead of crashing n8n.
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "10"
     volumes:
       - n8n_data:/home/node/.n8n
 

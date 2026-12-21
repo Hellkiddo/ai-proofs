@@ -30,6 +30,23 @@ function takeQuota(store, key, limits, now) {
   return { ok: true, used: used + 1, left: limits.perKey - used - 1 };
 }
 
+// Whether one more use would fit, without using it. Lets a run check a second limit (per network)
+// before it spends the first one (per visitor or email).
+function quotaFree(store, key, limits, now) {
+  if (store.day !== dhakaDay(now) || !store.keys) return { ok: true };
+  if (store.total >= limits.perDay) return { ok: false, reason: 'daily' };
+  if ((store.keys[key] || 0) >= limits.perKey) return { ok: false, reason: 'network' };
+  return { ok: true };
+}
+
+// The visitor's key for per-network limits: a hash of the first address in X-Forwarded-For.
+// Caddy sets that header itself and drops any value the visitor sent, so it cannot be faked.
+function visitorKey(headers) {
+  const h = headers && typeof headers === 'object' ? headers : {};
+  const ip = String(h['x-forwarded-for'] || h['x-real-ip'] || '').split(',')[0].trim();
+  return ip ? hashKey(ip) : 'unknown';
+}
+
 // FNV-1a, so the limit can count per email without keeping the email itself.
 function hashKey(text) {
   let h = 0x811c9dc5;
@@ -76,6 +93,9 @@ function escapeHtml(s) {
 // ---------- demo 1: Bouni shop chat bot ----------
 
 const BOT_LIMITS = { perKey: 5, perDay: 200 };
+// A new chat session is free to start, so the network also counts: 20 messages a day from one address
+// (4 visitors behind one office or mobile network), so one script cannot use up the day for everyone.
+const BOT_NET_LIMITS = { perKey: 20, perDay: 1000000 };
 const BOT_HISTORY = 8; // messages kept per visitor (4 questions and 4 answers)
 
 function cleanChat(input) {
@@ -149,6 +169,10 @@ function limitReply(reason) {
     return 'আজকের ডেমো লিমিট শেষ হয়ে গেছে, কাল আবার চেষ্টা করুন। / Today\'s demo limit is used up, please try again tomorrow. ' +
       `Want this bot for your shop? ${CONTACT}`;
   }
+  if (reason === 'network') {
+    return 'আজ এই নেটওয়ার্ক থেকে অনেক মেসেজ এসেছে, কাল আবার চেষ্টা করুন। / Many messages came from this network today, please try again tomorrow. ' +
+      `Want a bot like this for your shop? ${CONTACT}`;
+  }
   return 'এই ডেমোতে একজন ভিজিটর ৫টা মেসেজ পাঠাতে পারেন। / This demo allows 5 messages per visitor. ' +
     `Want a bot like this for your shop? ${CONTACT}`;
 }
@@ -158,6 +182,8 @@ const BOT_SAFE_REPLY = 'দুঃখিত, এই মুহূর্তে উ�
 // ---------- demo 2: lead → personalised pitch ----------
 
 const PITCH_LIMITS = { perKey: 3, perDay: 100 };
+// Any email can be typed, so the network counts too: 6 pitches a day from one address.
+const PITCH_NET_LIMITS = { perKey: 6, perDay: 1000000 };
 // A lead whose fit score is at least HOT_SCORE pings the owner on Telegram.
 // At most one alert per email a day and 20 a day in all, so a public form cannot flood the phone.
 const HOT_SCORE = 8;
@@ -409,13 +435,6 @@ function cleanReceiptPost(body) {
   return { ok: true, name, b64, up };
 }
 
-// The visitor's key for the limit: a hash of the first address in X-Forwarded-For (set by Caddy).
-function visitorKey(headers) {
-  const h = headers && typeof headers === 'object' ? headers : {};
-  const ip = String(h['x-forwarded-for'] || h['x-real-ip'] || '').split(',')[0].trim();
-  return ip ? hashKey(ip) : 'unknown';
-}
-
 // The data the website shows, numbers made numbers, nothing else passed on.
 function receiptData(d) {
   const num = (v) => (isFinite(Number(v)) ? Number(v) : 0);
@@ -501,10 +520,10 @@ function messageHtml(title, text) {
 }
 
 module.exports = {
-  MODEL, CONTACT, BOT_LIMITS, BOT_HISTORY, BOT_SAFE_REPLY, PITCH_LIMITS, PITCH_SCHEMA, HOT_SCORE, ALERT_LIMITS,
+  MODEL, CONTACT, BOT_LIMITS, BOT_NET_LIMITS, PITCH_NET_LIMITS, BOT_HISTORY, BOT_SAFE_REPLY, PITCH_LIMITS, PITCH_SCHEMA, HOT_SCORE, ALERT_LIMITS,
   PARSE_LIMITS, MAX_FILE_BYTES,
   FILE_KINDS, INVOICE_SCHEMA,
-  dhakaDay, takeQuota, hashKey, readClaude, readJson, escapeHtml,
+  dhakaDay, takeQuota, quotaFree, hashKey, readClaude, readJson, escapeHtml,
   cleanChat, shopFacts, botSystem, buildChatRequest, rememberTurn, limitReply,
   cleanLead, buildPitchRequest, readPitch, readIdea, isHot, hotAlertText, pitchEmail, ownerEmail, EMAIL_FROM_NAME,
   checkUpload, buildInvoiceRequest, RECEIPT_API_LIMITS, cleanReceiptPost, visitorKey, receiptData, money, pageHtml, sheetRows, sheetTsv, SHEET_HEAD, invoiceHtml, messageHtml,

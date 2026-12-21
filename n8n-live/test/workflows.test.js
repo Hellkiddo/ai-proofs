@@ -27,6 +27,9 @@ const claudeText = (text, stop_reason = 'end_turn') => ({
 });
 
 const d1 = files['demo-1-bouni-ai-bot.json'];
+// What the website's chat sends, as the webhook passes it on: the body, and the visitor's address from Caddy.
+const chat = (sessionId, chatInput, ip = '203.0.113.7') =>
+  ({ body: { action: 'sendMessage', sessionId, chatInput }, headers: { 'x-forwarded-for': ip } });
 const d2 = files['demo-2-lead-pitch-generator.json'];
 const d3 = files['demo-3-invoice-parser.json'];
 const d3b = files['demo-3b-receipt-api.json'];
@@ -53,12 +56,15 @@ test('every workflow is well formed', () => {
 });
 
 test('public triggers allow only the portfolio site and keep fixed ids', () => {
-  const chat = nodeOf(d1, 'Website chat');
-  assert.equal(chat.parameters.public, true);
-  assert.equal(chat.parameters.options.responseMode, 'lastNode');
-  assert.match(chat.parameters.options.allowedOrigins, /^https:\/\/abdur-rashid\.com,https:\/\/www\.abdur-rashid\.com$/);
-  assert.equal(chat.webhookId, IDS.chat);
-  assert.equal(nodeOf(d2, 'Lead form (POST)').parameters.options.allowedOrigins, chat.parameters.options.allowedOrigins);
+  // The chat is a plain webhook at the Chat Trigger's address, so the website's URL did not change.
+  const hook = nodeOf(d1, 'Website chat');
+  assert.equal(hook.type, 'n8n-nodes-base.webhook');
+  assert.equal(hook.parameters.httpMethod, 'POST');
+  assert.equal(hook.parameters.path, `${IDS.chat}/chat`);
+  assert.equal(hook.parameters.responseMode, 'lastNode');
+  assert.equal(hook.parameters.options.ignoreBots, true);
+  assert.match(hook.parameters.options.allowedOrigins, /^https:\/\/abdur-rashid\.com,https:\/\/www\.abdur-rashid\.com$/);
+  assert.equal(nodeOf(d2, 'Lead form (POST)').parameters.options.allowedOrigins, hook.parameters.options.allowedOrigins);
   assert.equal(nodeOf(d3, 'Upload receipt').parameters.options.path, 'invoice-parser');
 });
 
@@ -66,50 +72,75 @@ test('demo 1: 5 messages per visitor, then a limit message without calling Claud
   const store = {};
   const sessionId = 'visitor-abc123';
   for (let i = 1; i <= 5; i++) {
-    const out = await runCode(d1, 'Limit + build request', { json: { sessionId, chatInput: `question ${i}` }, store });
+    const out = await runCode(d1, 'Limit + build request', { json: chat(sessionId, `question ${i}`), store });
     assert.equal(out.json.allowed, true, `message ${i} allowed`);
     assert.equal(out.json.request.model, 'claude-haiku-5-5');
     assert.equal(out.json.request.fallbacks, undefined, 'Haiku 5.5 has no server-side fallback');
   }
-  const sixth = await runCode(d1, 'Limit + build request', { json: { sessionId, chatInput: 'question 6' }, store });
+  const sixth = await runCode(d1, 'Limit + build request', { json: chat(sessionId, 'question 6'), store });
   assert.equal(sixth.json.allowed, false);
   assert.match(sixth.json.output, /5 messages per visitor/);
-  const other = await runCode(d1, 'Limit + build request', { json: { sessionId: 'someone-else-1', chatInput: 'hi' }, store });
+  const other = await runCode(d1, 'Limit + build request', { json: chat('someone-else-1', 'hi'), store });
   assert.equal(other.json.allowed, true, 'another visitor still gets answers');
+});
+
+test('demo 1: new sessions from one network stop at 20 messages a day; other networks go on', async () => {
+  const store = {};
+  for (let i = 0; i < L.BOT_NET_LIMITS.perKey; i++) {
+    const out = await runCode(d1, 'Limit + build request', { json: chat(`script-${String(Math.floor(i / 5)).padStart(4, '0')}`, `q${i}`), store });
+    assert.equal(out.json.allowed, true, `message ${i + 1} allowed`);
+  }
+  const fresh = await runCode(d1, 'Limit + build request', { json: chat('brand-new-session', 'hi'), store });
+  assert.equal(fresh.json.allowed, false, 'a new session id does not get round the network limit');
+  assert.match(fresh.json.output, /Many messages came from this network today/);
+  assert.equal(store.quota.keys['brand-new-session'], undefined, 'a refused message uses no session quota');
+  const elsewhere = await runCode(d1, 'Limit + build request', { json: chat('brand-new-session', 'hi', '192.0.2.10'), store });
+  assert.equal(elsewhere.json.allowed, true);
 });
 
 test('demo 1: daily cap for everyone together', async () => {
   const store = {};
   for (let i = 0; i < L.BOT_LIMITS.perDay; i++) {
-    await runCode(d1, 'Limit + build request', { json: { sessionId: `visitor-${String(i).padStart(6, '0')}`, chatInput: 'hi' }, store });
+    await runCode(d1, 'Limit + build request', { json: chat(`visitor-${String(i).padStart(6, '0')}`, 'hi', `198.51.100.${i % 250}`), store });
   }
-  const late = await runCode(d1, 'Limit + build request', { json: { sessionId: 'latecomer-1', chatInput: 'hi' }, store });
+  const late = await runCode(d1, 'Limit + build request', { json: chat('latecomer-1', 'hi', '192.0.2.99'), store });
   assert.equal(late.json.allowed, false);
   assert.match(late.json.output, /Today's demo limit/);
 });
 
 test('demo 1: remembers the conversation and answers from the catalog only', async () => {
   const store = {};
-  const json = { sessionId: 'visitor-mem001', chatInput: 'ANC earbuds er dam koto?' };
-  const first = await runCode(d1, 'Limit + build request', { json, store });
+  const first = await runCode(d1, 'Limit + build request', { json: chat('visitor-mem001', 'ANC earbuds er dam koto?'), store });
   const sys = first.json.request.system[0].text;
   assert.match(sys, /ANC Wireless Earbuds Pro — ৳1490 \(regular ৳2990\)/);
   assert.match(sys, /inside Dhaka ৳80, outside Dhaka ৳150/);
   assert.match(sys, /no real order was placed/);
   const reply = await runCode(d1, 'Reply + remember', { json: claudeText('ANC Wireless Earbuds Pro ৳1490.'), refs: { 'Limit + build request': first }, store });
   assert.equal(reply.json.output, 'ANC Wireless Earbuds Pro ৳1490.');
-  const second = await runCode(d1, 'Limit + build request', { json: { ...json, chatInput: 'order korbo' }, store });
+  const second = await runCode(d1, 'Limit + build request', { json: chat('visitor-mem001', 'order korbo'), store });
   assert.deepEqual(second.json.request.messages.map((m) => m.role), ['user', 'assistant', 'user']);
 });
 
 test('demo 1: a refusal or empty reply becomes the safe reply', async () => {
   const store = {};
-  const first = await runCode(d1, 'Limit + build request', { json: { sessionId: 'visitor-ref001', chatInput: 'x' }, store });
+  const first = await runCode(d1, 'Limit + build request', { json: chat('visitor-ref001', 'x'), store });
   const refused = await runCode(d1, 'Reply + remember', { json: { content: [], stop_reason: 'refusal' }, refs: { 'Limit + build request': first }, store });
   assert.equal(refused.json.output, L.BOT_SAFE_REPLY);
   assert.equal((store.chats.s['visitor-ref001'] || []).length, 0, 'nothing remembered after a failure');
   const safe = await runCode(d1, 'Safe reply', {});
   assert.equal(safe.json.output, L.BOT_SAFE_REPLY);
+});
+
+test('demo 2: new emails from one network stop at 6 pitches a day; other networks go on', async () => {
+  const store = {};
+  const from = (i, ip = '203.0.113.7') => ({ body: { name: 'Sara', email: `s${i}@example.com`, business_type: 'Clinic' }, headers: { 'x-forwarded-for': ip } });
+  for (let i = 0; i < L.PITCH_NET_LIMITS.perKey; i++) assert.equal((await runCode(d2, 'Check + limit', { json: from(i), store })).json.ok, true);
+  const seventh = await runCode(d2, 'Check + limit', { json: from(99), store });
+  assert.equal(seventh.json.ok, false);
+  assert.equal(seventh.json.code, 429);
+  assert.match(seventh.json.body.message, /from this network/);
+  assert.equal((await runCode(d2, 'Check + limit', { json: from(99, '192.0.2.10'), store })).json.ok, true);
+  assert.doesNotMatch(JSON.stringify(store), /203\.0\.113|example\.com/, 'only hashes are kept');
 });
 
 test('demo 2: valid lead builds a request without the email', async () => {

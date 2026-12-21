@@ -24,6 +24,7 @@ const IDS = {
   form: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1003',
   formEnd: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1004',
   receiptApi: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1005',
+  chatHook: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1006',
 };
 
 const fn = (...names) => names.map((n) => L[n].toString()).join('\n\n');
@@ -67,14 +68,19 @@ const flow = (name, nodes, connections, note) => ({
 
 // ---------- demo 1 ----------
 const CODE1 = {
-  limit: `${consts({ MODEL: L.MODEL, CONTACT: L.CONTACT, BOT_LIMITS: L.BOT_LIMITS, SHOP })}\n\n` +
-    `${fn('dhakaDay', 'takeQuota', 'cleanChat', 'shopFacts', 'botSystem', 'buildChatRequest', 'limitReply')}\n\n` +
+  limit: `${consts({ MODEL: L.MODEL, CONTACT: L.CONTACT, BOT_LIMITS: L.BOT_LIMITS, BOT_NET_LIMITS: L.BOT_NET_LIMITS, SHOP })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'quotaFree', 'hashKey', 'visitorKey', 'cleanChat', 'shopFacts', 'botSystem', 'buildChatRequest', 'limitReply')}\n\n` +
     `// Static data is kept between runs of the active workflow: today's counts and each visitor's last messages.\n` +
-    `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\n` +
-    `const { sessionId, text } = cleanChat($json);\n` +
+    `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\nsd.net = sd.net || {};\n` +
+    `const { sessionId, text } = cleanChat($json.body);\n` +
     `if (!text) return { json: { allowed: false, output: 'প্রশ্নটা লিখুন। / Please type your question.' } };\n` +
-    `const q = takeQuota(sd.quota, sessionId, BOT_LIMITS, Date.now());\n` +
+    `// Two limits: per chat session and per network. The network is checked first, so a refused run uses neither.\n` +
+    `const net = visitorKey($json.headers), now = Date.now();\n` +
+    `const free = quotaFree(sd.net, net, BOT_NET_LIMITS, now);\n` +
+    `if (!free.ok) return { json: { allowed: false, output: limitReply(free.reason) } };\n` +
+    `const q = takeQuota(sd.quota, sessionId, BOT_LIMITS, now);\n` +
     `if (!q.ok) return { json: { allowed: false, output: limitReply(q.reason) } };\n` +
+    `takeQuota(sd.net, net, BOT_NET_LIMITS, now);\n` +
     `const day = dhakaDay(Date.now());\nif (!sd.chats || sd.chats.day !== day) sd.chats = { day, s: {} };\n` +
     `const history = sd.chats.s[sessionId] || [];\n` +
     `return { json: { allowed: true, sessionId, text, request: buildChatRequest(history, text, SHOP) } };`,
@@ -89,10 +95,12 @@ const CODE1 = {
 };
 
 const demo1 = flow('Demo 1 · Bouni AI shop bot (public chat)', [
-  node('Website chat', '@n8n/n8n-nodes-langchain.chatTrigger', 1.5, [0, 0], {
-    public: true, mode: 'webhook', authentication: 'none',
-    options: { allowedOrigins: ORIGINS, responseMode: 'lastNode' },
-  }, { webhookId: IDS.chat }),
+  // A plain webhook at the address a Chat Trigger would have (/webhook/<id>/chat), so the website needs no
+  // change, but unlike the Chat Trigger it passes the request headers on, which the per-network limit needs.
+  node('Website chat', 'n8n-nodes-base.webhook', 2.1, [0, 0], {
+    httpMethod: 'POST', path: `${IDS.chat}/chat`, responseMode: 'lastNode', responseData: 'firstEntryJson',
+    options: { allowedOrigins: ORIGINS, ignoreBots: true },
+  }, { webhookId: IDS.chatHook }),
   code('Limit + build request', [220, 0], CODE1.limit),
   ifTrue('Allowed?', [440, 0], 'allowed'),
   claude('Ask Claude', [660, -100], 60000),
@@ -108,15 +116,18 @@ const demo1 = flow('Demo 1 · Bouni AI shop bot (public chat)', [
 
 // ---------- demo 2 ----------
 const CODE2 = {
-  check: `${consts({ MODEL: L.MODEL, PITCH_LIMITS: L.PITCH_LIMITS, PITCH_SCHEMA: L.PITCH_SCHEMA })}\n\n` +
-    `${fn('dhakaDay', 'takeQuota', 'hashKey', 'cleanLead', 'buildPitchRequest')}\n\n` +
+  check: `${consts({ MODEL: L.MODEL, PITCH_LIMITS: L.PITCH_LIMITS, PITCH_NET_LIMITS: L.PITCH_NET_LIMITS, PITCH_SCHEMA: L.PITCH_SCHEMA })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'quotaFree', 'hashKey', 'visitorKey', 'cleanLead', 'buildPitchRequest')}\n\n` +
     `const { lead, errors } = cleanLead($json.body);\n` +
     `if (errors.includes('bot')) return { json: { ok: false, code: 400, body: { status: 'error', message: 'Rejected.' } } };\n` +
     `if (errors.length) return { json: { ok: false, code: 400, body: { status: 'error', message: 'Please check: ' + errors.join(', ').replace('business_type', 'business type') + '.' } } };\n` +
     `// Counts per email without keeping the email: only a hash is stored, and it is cleared every day.\n` +
-    `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\n` +
-    `const q = takeQuota(sd.quota, hashKey(lead.email), PITCH_LIMITS, Date.now());\n` +
+    `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\nsd.net = sd.net || {};\n` +
+    `const net = visitorKey($json.headers), now = Date.now();\n` +
+    `if (!quotaFree(sd.net, net, PITCH_NET_LIMITS, now).ok) return { json: { ok: false, code: 429, body: { status: 'error', message: 'Many pitches came from this network today. Please try again tomorrow.' } } };\n` +
+    `const q = takeQuota(sd.quota, hashKey(lead.email), PITCH_LIMITS, now);\n` +
     `if (!q.ok) return { json: { ok: false, code: 429, body: { status: 'error', message: q.reason === 'daily' ? "Today's demo limit is used up. Please try again tomorrow." : 'This email has had its 3 demo pitches today.' } } };\n` +
+    `takeQuota(sd.net, net, PITCH_NET_LIMITS, now);\n` +
     `// Claude gets only the first name and the business type. The full lead goes on to the owner's email (the site\n` +
     `// says so), and the visitor's email to the reply email only if they ticked the box. Never to Claude or Telegram.\n` +
     `return { json: { ok: true, request: buildPitchRequest(lead), lead: { first: lead.first, business_type: lead.business_type }, key: hashKey(lead.email), ` +

@@ -14,8 +14,8 @@ Server setup, firewall and daily backup: [`server/SETUP.md`](server/SETUP.md).
 
 ## Built for a public page
 
-- **Spending limits inside the workflow.** Demo 1: 5 messages per visitor, 200 per day for everyone.
-  Demo 2: 3 pitches per email, 100 per day, and at most 1 Telegram alert per email and 20 per day. Demo 3: 60 files per day; demo 3b: 15 files per visitor (by IP hash) and 60 per day. Limits reset at midnight Dhaka time.
+- **Spending limits inside the workflow.** Demo 1: 5 messages per chat session and 20 per network (IP hash), 200 per day for everyone.
+  Demo 2: 3 pitches per email and 6 per network, 100 per day, and at most 1 Telegram alert per email and 20 per day. Demo 3: 60 files per day; demo 3b: 15 files per visitor (by IP hash) and 60 per day. Limits reset at midnight Dhaka time.
   Use an API key with a monthly spending limit as well.
 - **Claude never invents shop facts.** The bot gets the catalog, delivery charges and return policy in
   its instructions and is told to say "I'll ask the owner" for anything else. Customer text is treated
@@ -57,9 +57,11 @@ Check them in each trigger node after import (n8n can change an ID if another wo
      The chat id is not in this repo; set it again whenever you re-import the file.
    - Updating a workflow that is already live: **⋯ → Import from File** on its canvas does not replace the old nodes.
      It adds the file's nodes next to them, renames the clashing ones (`Check + limit1` …), and the old chain keeps
-     running. So first delete the old nodes, except the chat trigger in demo 1 (its URL is in the website), then
-     import, connect the trigger to the first new node, pick the credentials again, **Save** and **Publish**.
-     The webhook and the form keep their URLs, because those come from the path (`lead-pitch`, `invoice-parser`).
+     running. So first delete all the old nodes, then import, pick the credentials again, **Save** and **Publish**.
+     Every public URL comes from a path, so it stays the same: `lead-pitch`, `receipt-read`, `invoice-parser`, and
+     demo 1's `<id>/chat`. Demo 1 is a plain Webhook at the address a Chat Trigger would have, because the Chat
+     Trigger does not pass on the visitor's address that the per-network limit needs. If your website already
+     uses an older chat id, put that id in the webhook's path.
 4. Demo 2's reply by email (optional; without it the page reply still works):
    - Make a mailbox for it, for example in cPanel → Email Accounts. Note its SMTP host, port and password.
    - In n8n: **Credentials → Add credential → SMTP**, name it `Demo mailbox (SMTP)`, fill in host, port, user and password.

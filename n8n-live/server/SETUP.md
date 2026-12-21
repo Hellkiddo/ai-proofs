@@ -104,6 +104,39 @@ crontab -l
 The first run should print `backup ok`. n8n is stopped for a few seconds during the backup.
 The backups stay on the same server: copy them off it too (for example with rclone to Google Drive).
 
+## 7b. Lock the login, and keep a busy day from crashing it
+
+- **Two-factor login.** The editor is on the public internet. In n8n: **Settings → Personal →
+  Two-factor authentication**, scan the code with an authenticator app, and keep the recovery codes
+  somewhere safe (not on this server).
+- **Settings in `docker-compose.yml`.** `N8N_PUBLIC_API_DISABLED` and `N8N_PUBLIC_API_SWAGGERUI_DISABLED`
+  turn off API keys (nobody can create one) and the docs page at `/api/v1/docs`; these demos use neither.
+  On 2.49.9 the paths under `/api/v1/` still answer, but only to a signed-in user: anyone else gets 401.
+  So the login, and its 2FA, is what protects them.
+  `N8N_CONCURRENCY_PRODUCTION_LIMIT: "10"` lets 10 public runs work at once and makes the rest wait,
+  so many visitors at once slow the demos down instead of filling the memory. On a server set up
+  before these lines were added, put them in a `docker-compose.override.yml` next to the main file:
+
+```text
+cd ~/n8n
+cat > docker-compose.override.yml <<'YAML'
+services:
+  n8n:
+    environment:
+      N8N_PUBLIC_API_DISABLED: "true"
+      N8N_PUBLIC_API_SWAGGERUI_DISABLED: "true"
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "10"
+YAML
+docker compose up -d
+```
+
+  Check: `https://<your domain>/api/v1/docs/` now answers 404, and the editor still opens.
+
+- **Demo limits.** Each demo counts per visitor and per network (a hash of the address Caddy puts in
+  `X-Forwarded-For`; Caddy replaces any value the visitor sent) and has a daily cap for everyone, so
+  the Claude bill has a ceiling. The numbers are at the top of each part of `../src/demo-logic.js`.
+  For a boosted day, raise `perDay`, run `node build.js`, and re-import (see the README).
+
 ## 8. Update n8n later
 
 Change `N8N_VERSION` in `.env` after reading the release notes, then:
