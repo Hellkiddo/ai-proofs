@@ -1,6 +1,6 @@
 # Case study: from a code snapshot to a live SaaS in 9 days, with Claude Code
 
-**Project:** [Bouni](https://bouni.abdur-rashid.com/), online shops with cash on delivery for small sellers in Bangladesh
+**Project:** [Bouni](https://bounibd.com/), online shops with cash on delivery for small sellers in Bangladesh
 **Role:** everything: product, code, security review, deployment, operations
 **Tools:** Claude Code (Claude Opus) for most of the coding; me for the decisions, the review and the server
 **Time:** 9 December to 17 December 2026, 37 commits

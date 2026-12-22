@@ -1,7 +1,7 @@
 # Bouni MCP server: ask Claude about your shop
 
 A small [Model Context Protocol](https://modelcontextprotocol.io) server that connects Claude to a
-[Bouni](https://bouni.abdur-rashid.com/) online shop. The shop owner asks in plain words and Claude
+[Bouni](https://bounibd.com/) online shop. The shop owner asks in plain words and Claude
 looks the answer up in the shop's own database:
 
 > "How many orders are still pending, and what should I do first today?"
