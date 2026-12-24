@@ -1,10 +1,11 @@
-// Writes the three demo workflows, copying the functions from src/demo-logic.js into the Code nodes.
+// Writes the demo workflows, copying the functions from src/demo-logic.js into the Code nodes.
 //   node build.js   →  workflows/demo-1-bouni-ai-bot.json, demo-2-lead-pitch-generator.json, demo-3-invoice-parser.json
 // Node types and versions match n8n 2.49 (stable). Import: n8n → Workflows → Import from file.
 const fs = require('fs');
 const path = require('path');
 const L = require('./src/demo-logic');
 const SHOP = require('./src/bouni-shop.json');
+const CLINIC = require('./src/clinic.json');
 
 // Sites allowed to call the public triggers from the browser.
 const ORIGINS = 'https://abdur-rashid.com,https://www.abdur-rashid.com';
@@ -25,6 +26,9 @@ const IDS = {
   formEnd: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1004',
   receiptApi: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1005',
   chatHook: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1006',
+  receiptMail: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1007',
+  telegram: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1008',
+  whatsapp: 'f3b6a1d2-5c4e-4a7b-9d21-6e0c8b7a1009',
 };
 
 const fn = (...names) => names.map((n) => L[n].toString()).join('\n\n');
@@ -275,20 +279,38 @@ const demo3 = flow('Demo 3 · AI receipt & invoice parser (form)', [
 
 // ---------- demo 3, site version ----------
 const CODE3B = {
-  check: `${consts({ MODEL: L.MODEL, RECEIPT_API_LIMITS: L.RECEIPT_API_LIMITS, MAX_FILE_BYTES: L.MAX_FILE_BYTES, FILE_KINDS: L.FILE_KINDS, INVOICE_SCHEMA: L.INVOICE_SCHEMA })}\n\n` +
-    `${fn('dhakaDay', 'takeQuota', 'hashKey', 'checkUpload', 'cleanReceiptPost', 'visitorKey', 'buildInvoiceRequest')}\n\n` +
+  check: `${consts({ MODEL: L.MODEL, RECEIPT_API_LIMITS: L.RECEIPT_API_LIMITS, MAX_FILE_BYTES: L.MAX_FILE_BYTES, FILE_KINDS: L.FILE_KINDS, INVOICE_SCHEMA: L.INVOICE_SCHEMA, RECEIPT_SCHEMA: L.RECEIPT_SCHEMA })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'hashKey', 'checkUpload', 'cleanReceiptPost', 'visitorKey', 'buildInvoiceRequest', 'buildReceiptRequest')}\n\n` +
     `const c = cleanReceiptPost($json.body);\n` +
     `if (!c.ok) return { json: { ok: false, code: 400, body: { status: 'error', name: c.name, message: c.error } } };\n` +
-    `const built = buildInvoiceRequest(c.b64, c.up);\n` +
+    `const built = buildReceiptRequest(c.b64, c.up);\n` +
     `if (built.error) return { json: { ok: false, code: 400, body: { status: 'error', name: c.name, message: built.error } } };\n` +
     `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\n` +
     `const q = takeQuota(sd.quota, visitorKey($json.headers), RECEIPT_API_LIMITS, Date.now());\n` +
     `if (!q.ok) return { json: { ok: false, code: 429, body: { status: 'error', name: c.name, message: q.reason === 'daily' ? "Today's demo limit is used up. Please try again tomorrow." : 'This demo reads 15 files per visitor a day.' } } };\n` +
     `return { json: { ok: true, name: c.name, request: built.request } };`,
-  read: `${consts({ INVOICE_SCHEMA: L.INVOICE_SCHEMA })}\n\n${fn('readClaude', 'readJson', 'receiptData')}\n\n` +
+  read: `${consts({ INVOICE_SCHEMA: L.INVOICE_SCHEMA, EXPENSE_KINDS: L.EXPENSE_KINDS, SEAL_MINUTES: L.SEAL_MINUTES })}\n\n` +
+    `${fn('readClaude', 'readJson', 'receiptData', 'receiptCheck', 'receiptResult', 'sha256', 'hmacHex', 'sealSecret', 'sealReceipt')}\n\n` +
     `const name = $('Check, limit, build request').item.json.name;\nconst d = readJson($json, INVOICE_SCHEMA.required);\n` +
     `if (!d) return { json: { code: 200, body: { status: 'error', name, message: 'The AI could not read this file. Try a sharper photo.' } } };\n` +
-    `return { json: { code: 200, body: { status: 'success', name, data: receiptData(d) } } };`,
+    `// The seal lets the website ask for this exact data by email later; nothing is kept here.\n` +
+    `const data = receiptResult(d);\nconst seal = sealReceipt(sealSecret($getWorkflowStaticData('global')), name, data, Date.now());\n` +
+    `return { json: { code: 200, body: { status: 'success', name, data, seal } } };`,
+  mail: `${consts({ CONTACT: L.CONTACT, SHEET_MAIL_LIMITS: L.SHEET_MAIL_LIMITS, SHEET_MAIL_NET_LIMITS: L.SHEET_MAIL_NET_LIMITS, ALERT_LIMITS: L.ALERT_LIMITS, CSV_HEAD: L.CSV_HEAD })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'quotaFree', 'hashKey', 'visitorKey', 'escapeHtml', 'money', 'sha256', 'hmacHex', 'sealSecret', 'sealOk', 'cleanSheetPost', 'receiptsCsv', 'sheetEmail', 'sheetAlertText')}\n\n` +
+    `const sd = $getWorkflowStaticData('global');\nsd.mail = sd.mail || {};\nsd.mailNet = sd.mailNet || {};\nconst now = Date.now();\n` +
+    `const c = cleanSheetPost($json.body, sealSecret(sd), now);\n` +
+    `if (!c.ok) return { json: { ok: false, alert: false, code: 400, body: { status: 'error', message: c.error } } };\n` +
+    `// One Telegram alert per email a day, also when the sheet itself can no longer be emailed.\nsd.alerts = sd.alerts || {};\n` +
+    `const alert = takeQuota(sd.alerts, hashKey(c.email), ALERT_LIMITS, now).ok;\nconst alertText = sheetAlertText(c.receipts);\n` +
+    `const net = visitorKey($json.headers);\nconst full = { json: { ok: false, alert, alertText, code: 429, body: { status: 'error', message: 'The demo has sent enough emails for today. The download still works.' } } };\n` +
+    `if (!quotaFree(sd.mailNet, net, SHEET_MAIL_NET_LIMITS, now).ok) return full;\n` +
+    `if (!takeQuota(sd.mail, hashKey(c.email), SHEET_MAIL_LIMITS, now).ok) return full;\n` +
+    `takeQuota(sd.mailNet, net, SHEET_MAIL_NET_LIMITS, now);\n` +
+    `return { json: { ok: true, alert, alertText, to: c.email, ...sheetEmail(c.receipts, c.bn) },\n` +
+    `  binary: { sheet: { data: Buffer.from(receiptsCsv(c.receipts), 'utf8').toString('base64'), mimeType: 'text/csv', fileName: 'receipts.csv', fileExtension: 'csv' } } };`,
+  mailed: `return { json: { code: 200, body: { status: 'success' } } };`,
+  notMailed: `// The mail server refused twice. The visitor still has the table and the download.\nreturn { json: { code: 502, body: { status: 'error', message: 'The email could not be sent. The download still works.' } } };`,
   failed: `const name = $('Check, limit, build request').item.json.name;\n// Claude failed twice.\n` +
     `return { json: { code: 503, body: { status: 'error', name, message: 'The AI is busy right now. Please try again in a minute.' } } };`,
 };
@@ -308,14 +330,215 @@ const demo3b = flow('Demo 3b · AI receipt reader API (website, many files)', [
     responseBody: '={{ JSON.stringify($json.body) }}',
     options: { responseCode: '={{ $json.code }}' },
   }),
+  // Second address in the same workflow, because both share the signing secret in its static data.
+  node('Sheet by email (POST)', 'n8n-nodes-base.webhook', 2.1, [0, 320], {
+    httpMethod: 'POST', path: 'receipt-email', responseMode: 'responseNode',
+    options: { allowedOrigins: ORIGINS, ignoreBots: true },
+  }, { webhookId: IDS.receiptMail }),
+  code('Check seal, make CSV', [220, 320], CODE3B.mail),
+  ifTrue('May send?', [440, 320], 'ok'),
+  node('Email the sheet', 'n8n-nodes-base.emailSend', 2.1, [660, 260], {
+    fromEmail: EMAIL_FROM_PLACEHOLDER,
+    toEmail: '={{ $json.to }}',
+    subject: '={{ $json.subject }}',
+    emailFormat: 'both',
+    text: '={{ $json.text }}',
+    html: '={{ $json.html }}',
+    options: { appendAttribution: false, fileAttachments: 'sheet' },
+  }, {
+    retryOnFail: true, maxTries: 2, waitBetweenTries: 3000, onError: 'continueErrorOutput',
+    credentials: { smtp: { id: '', name: 'Demo mailbox (SMTP)' } },
+  }),
+  code('Sent', [880, 220], CODE3B.mailed),
+  code('Not sent', [880, 380], CODE3B.notMailed),
+  // Lowest on the canvas, so the email and the answer to the website go first.
+  ifTrue('Alert the owner?', [440, 600], 'alert'),
+  node('Telegram: receipt lead', 'n8n-nodes-base.telegram', 1.2, [660, 600], {
+    chatId: TELEGRAM_CHAT_PLACEHOLDER,
+    text: '={{ $json.alertText }}',
+    additionalFields: { appendAttribution: false, parse_mode: 'HTML' },
+  }, {
+    retryOnFail: true, maxTries: 2, waitBetweenTries: 3000, onError: 'continueRegularOutput',
+    credentials: { telegramApi: { id: '', name: 'Telegram bot (hot leads)' } },
+  }),
 ], {
+  'Sheet by email (POST)': { main: [[link('Check seal, make CSV')]] },
+  'Check seal, make CSV': { main: [[link('May send?'), link('Alert the owner?')]] },
+  'Alert the owner?': { main: [[link('Telegram: receipt lead')], []] },
+  'May send?': { main: [[link('Email the sheet')], [link('Send JSON')]] },
+  'Email the sheet': { main: [[link('Sent')], [link('Not sent')]] },
+  Sent: { main: [[link('Send JSON')]] },
+  'Not sent': { main: [[link('Send JSON')]] },
   'Receipt from website (POST)': { main: [[link('Check, limit, build request')]] },
   'Check, limit, build request': { main: [[link('Accepted?')]] },
   'Accepted?': { main: [[link('Read with Claude')], [link('Send JSON')]] },
   'Read with Claude': { main: [[link('Read receipt')], [link('AI failed')]] },
   'Read receipt': { main: [[link('Send JSON')]] },
   'AI failed': { main: [[link('Send JSON')]] },
-}, 'POST {name, mime, file_b64} → {status, name, data}. The website sends up to 5 files one by one and builds one sheet from them. 15 files per visitor, 60 a day. Files are not stored.');
+}, 'POST {name, mime, file_b64} → {status, name, data}. The website sends up to 5 files one by one and builds one sheet from them. 15 files per visitor, 60 a day. Files are not stored. POST receipt-email sends the signed results back as a CSV by email, 3 per address and 50 a day.');
+
+// ---------- demo 4: Telegram ----------
+const CODE4 = {
+  check: `${consts({ TG_LIMITS: L.TG_LIMITS, TG_HELLO: L.TG_HELLO, MAX_FILE_BYTES: L.MAX_FILE_BYTES, FILE_KINDS: L.FILE_KINDS })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'hashKey', 'checkUpload', 'cleanTelegram')}\n\n` +
+    `const t = cleanTelegram($json);\nif (t.act === 'none') return { json: { read: false, say: false } };\n` +
+    `if (t.act === 'say') return { json: { read: false, say: true, chat: t.who.chat, text: t.text } };\n` +
+    `const sd = $getWorkflowStaticData('global');\nsd.quota = sd.quota || {};\n` +
+    `const q = takeQuota(sd.quota, hashKey(t.who.chat), TG_LIMITS, Date.now());\n` +
+    `if (!q.ok) return { json: { read: false, say: true, chat: t.who.chat, text: q.reason === 'daily' ? "Today's demo limit is used up, please try tomorrow.\\nআজকের ডেমো লিমিট শেষ, কাল চেষ্টা করুন।" : 'This demo reads 5 receipts a day.\\nএই ডেমো দিনে ৫টা রিসিট পড়ে।' } };\n` +
+    `return { json: { read: true, chat: t.who.chat, who: t.who, first: q.used === 1, file_id: t.file_id, up: t.up } };`,
+  build: `${consts({ MODEL: L.MODEL, MAX_FILE_BYTES: L.MAX_FILE_BYTES, INVOICE_SCHEMA: L.INVOICE_SCHEMA, RECEIPT_SCHEMA: L.RECEIPT_SCHEMA })}\n\n${fn('buildInvoiceRequest', 'buildReceiptRequest')}\n\n` +
+    `const asked = $('Check + limit').item.json;\nconst built = buildReceiptRequest($json.file_b64, asked.up);\n` +
+    `if (built.error) return { json: { ok: false, say: true, chat: asked.chat, text: built.error } };\n` +
+    `return { json: { ok: true, request: built.request } };`,
+  read: `${consts({ CONTACT: L.CONTACT, INVOICE_SCHEMA: L.INVOICE_SCHEMA, EXPENSE_KINDS: L.EXPENSE_KINDS })}\n\n` +
+    `${fn('hashKey', 'readClaude', 'readJson', 'escapeHtml', 'money', 'receiptData', 'receiptCheck', 'receiptResult', 'receiptKey', 'telegramReceipt', 'telegramOwnerNote', 'seenBefore')}\n\n` +
+    `const asked = $('Check + limit').item.json;\nconst d = readJson($json, INVOICE_SCHEMA.required);\n` +
+    `// The owner hears about a person once a day, on their first receipt.\nconst owner = asked.first ? telegramOwnerNote(asked.who) : '';\n` +
+    `if (!d) return { json: { chat: asked.chat, owner, tell: Boolean(owner), text: 'I could not read this one. Try a sharper photo.\\nএটা পড়া যায়নি, আরও পরিষ্কার ছবি দিন।' } };\n` +
+    `const data = receiptResult(d);\nconst again = data.is_receipt && seenBefore($getWorkflowStaticData('global'), asked.chat, receiptKey(data));\n` +
+    `return { json: { chat: asked.chat, owner, tell: Boolean(owner), text: telegramReceipt(data, again) } };`,
+  failed: `// Telegram did not give the file, or Claude failed twice.\nreturn { json: { chat: $('Check + limit').item.json.chat, text: 'I am busy right now, please try again in a minute.\\nএকটু পরে আবার চেষ্টা করুন।' } };`,
+};
+const telegram = (name, position, chatId, text, onError = 'continueRegularOutput') => node(name, 'n8n-nodes-base.telegram', 1.2, position, {
+  chatId, text, additionalFields: { appendAttribution: false, parse_mode: 'HTML', disable_web_page_preview: true },
+}, {
+  retryOnFail: true, maxTries: 2, waitBetweenTries: 3000, onError,
+  credentials: { telegramApi: { id: '', name: 'Telegram bot (receipts)' } },
+});
+
+const demo4 = flow('Demo 4 · Receipt bot on Telegram', [
+  node('Telegram message', 'n8n-nodes-base.telegramTrigger', 1.2, [0, 0], { updates: ['message'], additionalFields: { download: false } }, {
+    webhookId: IDS.telegram, credentials: { telegramApi: { id: '', name: 'Telegram bot (receipts)' } },
+  }),
+  code('Check + limit', [220, 0], CODE4.check),
+  ifTrue('Read a file?', [440, 0], 'read'),
+  ifTrue('Say something?', [660, 200], 'say'),
+  node('Get the file', 'n8n-nodes-base.telegram', 1.2, [660, -100], { resource: 'file', operation: 'get', fileId: '={{ $json.file_id }}', download: true }, {
+    retryOnFail: true, maxTries: 2, waitBetweenTries: 2000, onError: 'continueErrorOutput',
+    credentials: { telegramApi: { id: '', name: 'Telegram bot (receipts)' } },
+  }),
+  node('File to base64', 'n8n-nodes-base.extractFromFile', 1.1, [880, -160], {
+    operation: 'binaryToPropery', binaryPropertyName: 'data', destinationKey: 'file_b64', options: {},
+  }),
+  code('Build request', [1100, -160], CODE4.build),
+  ifTrue('Size fine?', [1320, -160], 'ok'),
+  claude('Read with Claude', [1540, -220], 120000),
+  code('Write the answer', [1760, -300], CODE4.read),
+  code('Failed', [1760, -60], CODE4.failed),
+  telegram('Answer', [1980, 0], '={{ $json.chat }}', '={{ $json.text }}'),
+  ifTrue('First today?', [1980, -300], 'tell'),
+  telegram('Tell the owner', [2200, -300], TELEGRAM_CHAT_PLACEHOLDER, '={{ $json.owner }}'),
+], {
+  'Telegram message': { main: [[link('Check + limit')]] },
+  'Check + limit': { main: [[link('Read a file?')]] },
+  'Read a file?': { main: [[link('Get the file')], [link('Say something?')]] },
+  'Say something?': { main: [[link('Answer')], []] },
+  'Get the file': { main: [[link('File to base64')], [link('Failed')]] },
+  'File to base64': { main: [[link('Build request')]] },
+  'Build request': { main: [[link('Size fine?')]] },
+  'Size fine?': { main: [[link('Read with Claude')], [link('Answer')]] },
+  'Read with Claude': { main: [[link('Write the answer')], [link('Failed')]] },
+  'Write the answer': { main: [[link('Answer'), link('First today?')]] },
+  'First today?': { main: [[link('Tell the owner')], []] },
+  Failed: { main: [[link('Answer')]] },
+}, 'Send a receipt photo or PDF to a Telegram bot, get the items, total, kind of expense and an arithmetic check back. 5 per person and 40 a day. Files are not stored; needs a bot of its own.');
+
+// ---------- demo 5: WhatsApp ----------
+const CLINIC_FNS = ['hashKey', 'freeSlots', 'clinicStore'];
+const CODE5 = {
+  split: `${fn('hashKey', 'splitWhatsApp')}\n\n` +
+    `// One webhook call can carry several messages; status updates carry none and stop here.\n` +
+    `return $input.all().flatMap((it, i) => splitWhatsApp(it.json, Date.now()).map((m) => ({ json: m, pairedItem: i })));`,
+  check: `${consts({ MODEL: L.MODEL, WA_LIMITS: L.WA_LIMITS, WA_MONTH: L.WA_MONTH, CLINIC_SCHEMA: L.CLINIC_SCHEMA, CLINIC })}\n\n` +
+    `${fn('dhakaDay', 'takeQuota', 'whatsAppBody', 'clinicSystem', 'buildClinicRequest', ...CLINIC_FNS)}\n\n` +
+    `const who = $json, now = Date.now();\nconst sd = clinicStore($getWorkflowStaticData('global'), CLINIC, now);\n` +
+    `const none = { ask: false, say: false };\nconst say = (text) => { sd.month.sent += 1; return { json: { ask: false, say: true, phoneId: who.phoneId, body: whatsAppBody(who, text) } }; };\n` +
+    `// Meta can send the same message twice.\nconst seen = hashKey(who.id);\nif (sd.seen.includes(seen)) return { json: none };\nsd.seen.push(seen);\n` +
+    `if (sd.month.sent >= WA_MONTH) return { json: none };\n` +
+    `const q = takeQuota(sd.quota, who.key, WA_LIMITS, now);\n` +
+    `if (!q.ok) {\n  // Said once a day per person, then quiet.\n  const day = dhakaDay(now);\n  if (!sd.told || sd.told.day !== day) sd.told = { day, keys: {} };\n` +
+    `  if (sd.told.keys[who.key]) return { json: none };\n  sd.told.keys[who.key] = 1;\n` +
+    `  return say("Today's demo limit is used up, please try again tomorrow. Want this bot for your business? ${L.CONTACT}\\nانتهى حد العرض التجريبي لهذا اليوم، حاول غدا.");\n}\n` +
+    `if (!who.text) return say('Please write your question as text. I cannot read photos or voice messages yet.\\nالرجاء كتابة سؤالك كنص، لا يمكنني قراءة الصور أو الرسائل الصوتية.');\n` +
+    `const chat = sd.chats[who.key];\nconst mine = sd.bookings.find((b) => b.key === who.key);\n` +
+    `const days = freeSlots(CLINIC, sd.bookings, now);\n` +
+    `return { json: { ask: true, say: false, who, first: q.used === 1, phoneId: who.phoneId,\n` +
+    `  typing: { messaging_product: 'whatsapp', status: 'read', message_id: who.id, typing_indicator: { type: 'text' } },\n` +
+    `  request: buildClinicRequest(CLINIC, chat ? chat.h : [], who.text, days, mine, now) } };`,
+  book: `${consts({ WA_HISTORY: L.WA_HISTORY, WA_HELLO: L.WA_HELLO, WA_BUSY: L.WA_BUSY, CLINIC_SCHEMA: L.CLINIC_SCHEMA, CLINIC })}\n\n` +
+    `${fn('readClaude', 'readJson', 'escapeHtml', 'whatsAppBody', 'slotText', 'bookingRow', 'applyClinic', 'clinicOwnerNote', ...CLINIC_FNS)}\n\n` +
+    `const asked = $('Check + limit').item.json, who = asked.who, now = Date.now();\n` +
+    `const sd = clinicStore($getWorkflowStaticData('global'), CLINIC, now);\nsd.month.sent += 1;\n` +
+    `// Also runs when Claude failed twice: then there is no answer to read.\nconst d = readJson($json, CLINIC_SCHEMA.required);\n` +
+    `const r = d ? applyClinic(sd, CLINIC, who, d, now) : { text: WA_BUSY, add: false, remove: false, remove_id: '', event: null, note: '', rows: [] };\nif (!r.text) r.text = WA_BUSY;\n` +
+    `if (d) {\n  const h = [...((sd.chats[who.key] || {}).h || []), { role: 'user', content: who.text }, { role: 'assistant', content: r.text }];\n` +
+    `  sd.chats[who.key] = { at: now, h: h.slice(-WA_HISTORY) };\n}\n` +
+    `const owner = clinicOwnerNote(who, asked.first, r.note);\n` +
+    `return { json: { phoneId: who.phoneId, body: whatsAppBody(who, asked.first ? r.text + '\\n\\n' + WA_HELLO : r.text), add: r.add, remove: r.remove, remove_id: r.remove_id, event: r.event, rows: r.rows, owner, tell: Boolean(owner) } };`,
+  rows: `// One item per line for the sheet: moving an appointment changes the old line and adds a new one. No booking, no lines.\nreturn $input.all().flatMap((it, i) => (it.json.rows || []).map((json) => ({ json, pairedItem: i })));`,
+};
+// Meta's Cloud API through n8n's own WhatsApp credential, so the token never appears in the workflow.
+const whatsapp = (name, position, field) => node(name, 'n8n-nodes-base.httpRequest', 4.2, position, {
+  method: 'POST',
+  url: '=https://graph.facebook.com/v27.0/{{ $json.phoneId }}/messages',
+  authentication: 'predefinedCredentialType',
+  nodeCredentialType: 'whatsAppApi',
+  sendBody: true,
+  specifyBody: 'json',
+  jsonBody: `={{ JSON.stringify($json.${field}) }}`,
+  options: { timeout: 15000 },
+}, { credentials: { whatsAppApi: { id: '', name: 'WhatsApp (send)' } } });
+const SHEET_URL_PLACEHOLDER = 'PASTE_YOUR_GOOGLE_SHEET_URL';
+const calendar = (name, position, parameters) => node(name, 'n8n-nodes-base.googleCalendar', 1.3, position, {
+  resource: 'event', calendar: { __rl: true, mode: 'list', value: 'primary' }, ...parameters,
+}, { onError: 'continueRegularOutput', credentials: { googleCalendarOAuth2Api: { id: '', name: 'Google Calendar (clinic)' } } });
+
+const demo5 = flow('Demo 5 · Clinic booking bot on WhatsApp', [
+  node('WhatsApp message', 'n8n-nodes-base.whatsAppTrigger', 1, [0, 0], { updates: ['messages'], options: {} }, {
+    webhookId: IDS.whatsapp, credentials: { whatsAppTriggerApi: { id: '', name: 'WhatsApp app (receive)' } },
+  }),
+  node('One item per message', 'n8n-nodes-base.code', 2, [220, 0], { mode: 'runOnceForAllItems', jsCode: CODE5.split }),
+  code('Check + limit', [440, 0], CODE5.check),
+  ifTrue('Ask the AI?', [660, 0], 'ask'),
+  { ...whatsapp('Show typing', [880, -260], 'typing'), onError: 'continueRegularOutput' },
+  claude('Ask Claude', [880, -80], 25000),
+  code('Check + book', [1100, -80], CODE5.book),
+  ifTrue('Say something?', [880, 160], 'say'),
+  { ...whatsapp('Send reply', [1320, 0], 'body'), retryOnFail: true, maxTries: 2, waitBetweenTries: 2000 },
+  ifTrue('Old time to remove?', [1320, 200], 'remove'),
+  calendar('Remove from calendar', [1540, 180], { operation: 'delete', eventId: '={{ $json.remove_id }}', options: {} }),
+  ifTrue('New time to add?', [1320, 380], 'add'),
+  calendar('Add to calendar', [1540, 360], {
+    operation: 'create', start: '={{ $json.event.start }}', end: '={{ $json.event.end }}', useDefaultReminders: true,
+    additionalFields: { id: '={{ $json.event.id }}', summary: '={{ $json.event.summary }}', description: '={{ $json.event.description }}' },
+  }),
+  ifTrue('Tell the owner?', [1320, 560], 'tell'),
+  node('Tell the owner', 'n8n-nodes-base.telegram', 1.2, [1540, 540], {
+    chatId: TELEGRAM_CHAT_PLACEHOLDER, text: '={{ $json.owner }}', additionalFields: { appendAttribution: false, parse_mode: 'HTML' },
+  }, { onError: 'continueRegularOutput', credentials: { telegramApi: { id: '', name: 'Telegram bot (hot leads)' } } }),
+  node('Lines for the sheet', 'n8n-nodes-base.code', 2, [1320, 740], { mode: 'runOnceForAllItems', jsCode: CODE5.rows }),
+  // RAW: what a patient types is stored as text and never runs as a formula.
+  node('Write to sheet', 'n8n-nodes-base.googleSheets', 4.5, [1540, 740], {
+    operation: 'appendOrUpdate',
+    documentId: { __rl: true, mode: 'url', value: SHEET_URL_PLACEHOLDER },
+    sheetName: { __rl: true, mode: 'name', value: 'Bookings' },
+    columns: { mappingMode: 'autoMapInputData', matchingColumns: ['Booking ID'], value: {}, schema: [] },
+    options: { cellFormat: 'RAW' },
+  }, { onError: 'continueRegularOutput', retryOnFail: true, maxTries: 3, waitBetweenTries: 3000, credentials: { googleSheetsOAuth2Api: { id: '', name: 'Google Sheets (clinic)' } } }),
+], {
+  'WhatsApp message': { main: [[link('One item per message')]] },
+  'One item per message': { main: [[link('Check + limit')]] },
+  'Check + limit': { main: [[link('Ask the AI?')]] },
+  'Ask the AI?': { main: [[link('Show typing'), link('Ask Claude')], [link('Say something?')]] },
+  'Ask Claude': { main: [[link('Check + book')], [link('Check + book')]] },
+  'Check + book': { main: [[link('Send reply'), link('Old time to remove?'), link('New time to add?'), link('Tell the owner?'), link('Lines for the sheet')]] },
+  'Lines for the sheet': { main: [[link('Write to sheet')]] },
+  'Say something?': { main: [[link('Send reply')], []] },
+  'Old time to remove?': { main: [[link('Remove from calendar')], []] },
+  'New time to add?': { main: [[link('Add to calendar')], []] },
+  'Tell the owner?': { main: [[link('Tell the owner')], []] },
+}, 'A made-up clinic on WhatsApp: answers questions in English and Arabic, offers free times, books, moves and cancels, writes to Google Calendar and a Google Sheet, and hands over to a person. 15 messages per person and 60 a day.');
 
 const out = path.join(__dirname, 'workflows');
 fs.mkdirSync(out, { recursive: true });
@@ -324,7 +547,9 @@ const files = {
   'demo-2-lead-pitch-generator.json': demo2,
   'demo-3-invoice-parser.json': demo3,
   'demo-3b-receipt-api.json': demo3b,
+  'demo-4-telegram-receipt-bot.json': demo4,
+  'demo-5-whatsapp-booking-bot.json': demo5,
 };
 for (const [f, wf] of Object.entries(files)) fs.writeFileSync(path.join(out, f), JSON.stringify(wf, null, 2) + '\n');
 if (require.main === module) console.log('Wrote', Object.keys(files).join(', '));
-module.exports = { files, CODE1, CODE2, CODE3, CODE3B, IDS, ORIGINS, TELEGRAM_CHAT_PLACEHOLDER, EMAIL_FROM_PLACEHOLDER, OWNER_INBOX_PLACEHOLDER };
+module.exports = { files, CODE1, CODE2, CODE3, CODE3B, CODE4, CODE5, IDS, ORIGINS, TELEGRAM_CHAT_PLACEHOLDER, EMAIL_FROM_PLACEHOLDER, OWNER_INBOX_PLACEHOLDER };

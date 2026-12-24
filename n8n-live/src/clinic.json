@@ -1,0 +1,23 @@
+{
+  "name": "Smile Dental (demo clinic)",
+  "city": "Dubai",
+  "address": "Made-up address: 12 Demo Street, Jumeirah, Dubai",
+  "utc_offset_hours": 4,
+  "slot_minutes": 30,
+  "days_ahead": 7,
+  "min_notice_minutes": 60,
+  "hours": { "1": ["10:00", "18:00"], "2": ["10:00", "18:00"], "3": ["10:00", "18:00"], "4": ["10:00", "18:00"], "5": ["14:00", "18:00"], "6": ["10:00", "14:00"] },
+  "services": [
+    { "id": "checkup", "en": "Check-up", "ar": "فحص الأسنان", "price": "AED 150" },
+    { "id": "cleaning", "en": "Teeth cleaning", "ar": "تنظيف الأسنان", "price": "AED 250" },
+    { "id": "whitening", "en": "Whitening consultation", "ar": "استشارة تبييض الأسنان", "price": "AED 100" },
+    { "id": "braces", "en": "Braces consultation", "ar": "استشارة تقويم الأسنان", "price": "free" }
+  ],
+  "facts": [
+    "Closed on Sunday.",
+    "Payment: cash or card at the clinic after the visit.",
+    "Changing or cancelling is free, at any time before the visit.",
+    "Children are welcome from age 4.",
+    "Insurance: not listed, staff have to confirm it."
+  ]
+}

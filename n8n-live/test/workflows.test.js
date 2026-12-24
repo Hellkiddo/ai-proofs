@@ -46,6 +46,11 @@ test('every workflow is well formed', () => {
       assert.doesNotThrow(() => new AsyncFunction('$json', '$input', '$', '$getWorkflowStaticData', x.parameters.jsCode), `${file}: ${x.name} compiles`);
     }
     for (const x of wf.nodes.filter((y) => y.type === 'n8n-nodes-base.httpRequest')) {
+      if (x.credentials.whatsAppApi) { // demo 5 also calls Meta, with n8n's own WhatsApp credential
+        assert.equal(x.parameters.url, '=https://graph.facebook.com/v27.0/{{ $json.phoneId }}/messages');
+        assert.equal(x.credentials.whatsAppApi.id, '', `${file}: no credential is shipped`);
+        continue;
+      }
       assert.equal(x.parameters.url, 'https://api.anthropic.com/v1/messages');
       assert.equal(x.onError, 'continueErrorOutput', `${file}: Claude failures go to the error branch`);
       assert.deepEqual(x.credentials.httpHeaderAuth.id, '', `${file}: no credential is shipped`);
@@ -474,10 +479,437 @@ test('demo 3b: the reply is clean data with the file name; broken AI output and 
   assert.equal(d3b.connections['Accepted?'].main[1][0].node, 'Send JSON', 'refused files are answered without calling Claude');
 });
 
+const d4 = files['demo-4-telegram-receipt-bot.json'];
+const receipt = (over = {}) => ({
+  is_receipt: true, vendor_name: 'Rahman Store', date: '2026-12-01', currency: 'BDT',
+  items: [{ description: 'Tea', quantity: 2, unit_price: 200, line_total: 400 }, { description: 'Sugar', quantity: 1, unit_price: 140, line_total: 140 }],
+  total_amount: 540, notes: '', category: 'Food & groceries', tax: 0, discount: 0, other_charges: 0, ...over,
+});
+const readReceipt = async (data, store, name = 'bill.png') =>
+  (await runCode(d3b, 'Read receipt', { json: claudeText(JSON.stringify(data)), refs: { 'Check, limit, build request': { json: { name } } }, store })).json.body;
+
+test('demo 3b: the arithmetic check finds wrong totals and lines, and accepts tax, discount, delivery and rounding', async () => {
+  const check = async (over) => (await readReceipt(receipt(over), {})).data.check;
+  assert.deepEqual(await check({}), { sum_ok: true, expected: 540, lines: [] });
+  assert.deepEqual(await check({ total_amount: 640 }), { sum_ok: false, expected: 540, lines: [] });
+  assert.equal((await check({ tax: 81, total_amount: 621 })).sum_ok, true, 'tax added on top');
+  assert.equal((await check({ tax: 70, total_amount: 540 })).sum_ok, true, 'tax already inside the prices');
+  assert.equal((await check({ discount: 40, other_charges: 60, total_amount: 560 })).sum_ok, true);
+  assert.equal((await check({ discount: -40, total_amount: 500 })).sum_ok, true, 'a discount written as a negative number');
+  assert.equal((await check({ total_amount: 540.6 })).sum_ok, true, 'rounded to the taka');
+  assert.equal((await check({ total_amount: 545 })).sum_ok, false, 'five taka off is reported');
+  assert.equal((await check({ currency: 'USD', items: [{ description: 'Pen', quantity: 1, unit_price: 3.5, line_total: 3.5 }], total_amount: 4.5 })).sum_ok, false);
+  assert.equal((await check({ total_amount: 0 })).sum_ok, null, 'nothing to compare');
+  assert.equal((await check({ items: [] })).sum_ok, null);
+  const line = await check({ items: [{ description: 'Tea', quantity: 2, unit_price: 200, line_total: 540 }] });
+  assert.deepEqual(line.lines, [{ line: 0, expected: 400 }]);
+});
+
+test('demo 3b: asks for the kind of expense; an unknown kind becomes Other', async () => {
+  const b64 = Buffer.from('%PDF-1.4').toString('base64');
+  const req = (await runCode(d3b, 'Check, limit, build request', { json: { headers: {}, body: { name: 'a.pdf', mime: 'application/pdf', file_b64: b64 } }, store: {} })).json.request;
+  const schema = req.output_config.format.schema;
+  assert.deepEqual(schema.properties.category.enum, L.EXPENSE_KINDS);
+  for (const k of schema.required) assert.ok(schema.properties[k], k);
+  assert.equal(Object.keys(schema.properties).length, schema.required.length, 'strict schemas need every field required');
+  assert.equal((await readReceipt(receipt(), {})).data.category, 'Food & groceries');
+  assert.equal((await readReceipt(receipt({ category: 'Bribes' }), {})).data.category, 'Other');
+  assert.equal(L.INVOICE_SCHEMA.properties.category, undefined, 'demo 3 keeps its own schema');
+});
+
+test('SHA-256 and HMAC match the standard implementation', () => {
+  const crypto = require('node:crypto');
+  for (const t of ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'বাংলা '.repeat(300)]) {
+    assert.equal(Buffer.from(L.sha256(Buffer.from(t))).toString('hex'), crypto.createHash('sha256').update(t).digest('hex'));
+    assert.equal(L.hmacHex('secret-key', t), crypto.createHmac('sha256', 'secret-key').update(t).digest('hex'));
+  }
+});
+
+const mailBody = (receipts, over = {}) => ({ headers: { 'x-forwarded-for': '203.0.113.7' }, body: { email: 'Buyer@Shop.com', lang: 'en', receipts, ...over } });
+// What a browser sends back: the same reply, after a trip through JSON.
+const kept = (b) => JSON.parse(JSON.stringify({ name: b.name, data: b.data, seal: b.seal }));
+
+test('demo 3b: the sheet is emailed as a CSV only for data this workflow read and sealed', async () => {
+  const store = {};
+  const r = kept(await readReceipt(receipt({ vendor_name: 'চায়ের দোকান' }), store));
+  const ok = await runCode(d3b, 'Check seal, make CSV', { json: mailBody([r]), store });
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.to, 'buyer@shop.com');
+  const csv = Buffer.from(ok.binary.sheet.data, 'base64').toString('utf8');
+  assert.equal(ok.binary.sheet.fileName, 'receipts.csv');
+  assert.ok(csv.startsWith('\ufeff"File","Date","Vendor"'), 'Excel needs the mark at the start to read Bangla');
+  assert.match(csv, /"bill\.png","2026-12-01","চায়ের দোকান","Tea","2","200","400","BDT","Food & groceries"/);
+  assert.equal(csv.split('\r\n').length, 3);
+  const refuse = async (list, why, over) => {
+    const out = await runCode(d3b, 'Check seal, make CSV', { json: mailBody(list, over), store });
+    assert.equal(out.json.ok, false, why);
+    assert.equal(out.json.code, 400, why);
+    assert.equal(out.binary, undefined, why);
+  };
+  const forged = kept(r); forged.data.vendor_name = 'Click evil.com';
+  await refuse([forged], 'changed data');
+  await refuse([{ ...r, name: 'other.png' }], 'changed file name');
+  await refuse([{ name: r.name, data: r.data }], 'no seal');
+  await refuse([r, forged], 'one bad receipt spoils the batch');
+  await refuse([], 'nothing to send');
+  await refuse([{ ...r, seal: r.seal.replace(/^\d{13}/, (t) => String(Number(t) + 1000)) }], 'a later expiry');
+  for (const email of ['', 'a@b', 'a@b.com,c@d.com', 'a@b.com\nBcc: x@y.com', '"x"<a@b.com>']) await refuse([r], `email ${email}`, { email });
+  const other = await runCode(d3b, 'Check seal, make CSV', { json: mailBody([r]), store: {} });
+  assert.equal(other.json.ok, false, 'another server has another secret');
+  assert.equal(L.sealOk(store.seal, r, Date.now() + 61 * 60000), false, 'the seal runs out after an hour');
+  assert.doesNotMatch(JSON.stringify(store), /buyer@shop\.com|Tea|203\.0\.113\.7/, 'no email, receipt or address is kept');
+});
+
+test('demo 3b: sheet emails stop at 3 per address, 6 per network and 50 a day', async () => {
+  const store = {};
+  const r = kept(await readReceipt(receipt(), store));
+  const send = async (email, ip) => (await runCode(d3b, 'Check seal, make CSV', { json: { ...mailBody([r], { email }), headers: { 'x-forwarded-for': ip } }, store })).json;
+  for (let i = 0; i < 3; i++) assert.equal((await send('a@b.com', '198.51.100.1')).ok, true);
+  assert.equal((await send('A@b.com', '198.51.100.2')).code, 429, 'same address from elsewhere');
+  for (let i = 0; i < 3; i++) assert.equal((await send(`n${i}@b.com`, '198.51.100.1')).ok, true);
+  assert.equal((await send('new@b.com', '198.51.100.1')).code, 429, 'seventh from one network');
+  for (let i = 0; i < 44; i++) assert.equal((await send(`d${i}@b.com`, `192.0.2.${i}`)).ok, true);
+  assert.equal((await send('late@b.com', '192.0.2.200')).code, 429, 'the day is full');
+});
+
+test('demo 3b: the email escapes receipt text, drops links, and the CSV cannot run formulas', async () => {
+  const store = {};
+  const bad = kept(await readReceipt(receipt({ vendor_name: '<b>Shop</b> https://evil.example/x win.evil.com', total_amount: 999, items: [{ description: '=HYPERLINK("http://x","y")', quantity: 1, unit_price: 540, line_total: 540 }] }), store, '+cmd.png'));
+  const out = await runCode(d3b, 'Check seal, make CSV', { json: mailBody([bad]), store });
+  assert.doesNotMatch(out.json.html, /<b>Shop|evil/);
+  assert.match(out.json.html, /&lt;b&gt;Shop/);
+  assert.match(out.json.text, /does not add up/);
+  const csv = Buffer.from(out.binary.sheet.data, 'base64').toString('utf8');
+  assert.match(csv, /"'=HYPERLINK\(""http/);
+  assert.match(csv, /"'\+cmd\.png"/);
+  const bn = await runCode(d3b, 'Check seal, make CSV', { json: mailBody([bad], { lang: 'bn' }), store });
+  assert.match(bn.json.subject, /আপনার রিসিটের শিট/);
+});
+
+test('demo 3b: the page hears whether the email really went; no address or password is shipped', async () => {
+  const n = nodeOf(d3b, 'Email the sheet');
+  assert.equal(n.parameters.fromEmail, EMAIL_FROM_PLACEHOLDER);
+  assert.equal(n.parameters.options.fileAttachments, 'sheet', 'a regular file, not an inline picture');
+  assert.equal(n.credentials.smtp.id, '');
+  assert.deepEqual(d3b.connections['Email the sheet'].main.map((o) => o[0].node), ['Sent', 'Not sent']);
+  assert.equal((await runCode(d3b, 'Sent')).json.code, 200);
+  assert.equal((await runCode(d3b, 'Not sent')).json.code, 502);
+  const hook = nodeOf(d3b, 'Sheet by email (POST)');
+  assert.equal(hook.parameters.path, 'receipt-email');
+  assert.equal(hook.parameters.options.allowedOrigins, nodeOf(d3b, 'Receipt from website (POST)').parameters.options.allowedOrigins);
+});
+
+test('demo 3b: each new email alerts Telegram once a day, without the address, after the visitor is served', async () => {
+  const store = {};
+  const r = kept(await readReceipt(receipt(), store));
+  const send = async (list, email) => (await runCode(d3b, 'Check seal, make CSV', { json: { ...mailBody(list, { email }), headers: { 'x-forwarded-for': `ip-${email}` } }, store })).json;
+  const first = await send([r, r], 'a@b.com');
+  assert.equal(first.alert, true);
+  assert.equal(first.alertText, '🧾 New lead: receipt reader\n2 receipts read. The email address is in your inbox.');
+  assert.equal((await send([r], 'a@b.com')).alert, false, 'the same person does not alert twice');
+  assert.equal((await send([{ ...r, name: 'x' }], 'c@d.com')).alert, false, 'refused data never alerts');
+  for (let i = 0; i < 19; i++) assert.equal((await send([r], `n${i}@b.com`)).alert, true);
+  const late = await send([r], 'late@b.com');
+  assert.deepEqual([late.alert, late.ok], [false, true], 'over 20 a day: no alert, the sheet still goes');
+  const full = { ...store, alerts: {}, mail: { day: L.dhakaDay(Date.now()), total: 50, keys: {} } };
+  const o = (await runCode(d3b, 'Check seal, make CSV', { json: mailBody([r]), store: full })).json;
+  assert.deepEqual([o.ok, o.alert], [false, true], 'the owner hears about the lead even when the sheet cannot go');
+  const n = nodeOf(d3b, 'Telegram: receipt lead');
+  assert.equal(n.parameters.chatId, TELEGRAM_CHAT_PLACEHOLDER);
+  assert.equal(n.credentials.telegramApi.id, '');
+  assert.equal(n.onError, 'continueRegularOutput', 'a Telegram failure breaks nothing');
+  assert.deepEqual(d3b.connections['Check seal, make CSV'].main[0].map((l) => l.node), ['May send?', 'Alert the owner?']);
+  assert.ok(nodeOf(d3b, 'Alert the owner?').position[1] > nodeOf(d3b, 'May send?').position[1], 'n8n runs the higher branch first');
+});
+
+const tg = (message, id = 777) => ({ message: { chat: { id, type: 'private' }, from: { id, first_name: 'Rafi', username: 'rafi_shop' }, ...message } });
+
+test('demo 4: photos and PDFs are read, other messages get help, groups and bots get nothing', async () => {
+  const run = async (json, store = {}) => (await runCode(d4, 'Check + limit', { json, store })).json;
+  const photo = await run(tg({ photo: [{ file_id: 'small', file_size: 10 }, { file_id: 'large', file_size: 90000 }] }));
+  assert.equal(photo.read, true);
+  assert.equal(photo.file_id, 'large');
+  assert.equal(photo.up.kind, 'image');
+  assert.equal((await run(tg({ document: { file_id: 'p', mime_type: 'application/pdf', file_size: 9 } }))).up.kind, 'document');
+  const start = await run(tg({ text: '/start' }));
+  assert.deepEqual([start.read, start.say, start.text], [false, true, L.TG_HELLO]);
+  assert.match(L.TG_HELLO, /Telegram name goes to Abdur/);
+  assert.match((await run(tg({ document: { file_id: 'z', mime_type: 'application/zip', file_size: 9 } }))).text, /photo or a PDF/);
+  assert.match((await run(tg({ document: { file_id: 'z', mime_type: 'application/pdf', file_size: 6e6 } }))).text, /5 MB/);
+  for (const j of [{}, { message: { chat: { id: -5, type: 'group' }, from: {}, text: 'hi' } }, tg({ from: { is_bot: true }, text: 'hi' })]) {
+    const none = await run(j);
+    assert.deepEqual([none.read, none.say], [false, false]);
+  }
+});
+
+test('demo 4: 5 receipts per person and 40 a day; help texts use no quota', async () => {
+  const store = {};
+  const send = async (id) => (await runCode(d4, 'Check + limit', { json: tg({ photo: [{ file_id: 'f', file_size: 9 }] }, id), store })).json;
+  await runCode(d4, 'Check + limit', { json: tg({ text: 'hello' }, 1), store });
+  const first = await send(1);
+  assert.equal(first.first, true);
+  for (let i = 0; i < 4; i++) { const r = await send(1); assert.equal(r.read, true); assert.equal(r.first, false); }
+  assert.match((await send(1)).text, /5 receipts a day/);
+  for (let i = 0; i < 35; i++) assert.equal((await send(100 + i)).read, true);
+  assert.match((await send(999)).text, /demo limit is used up/);
+});
+
+test('demo 4: the answer shows items, kind and check, notices a repeat, and escapes everything', async () => {
+  const store = {};
+  const refs = { 'Check + limit': { json: { chat: '777', first: true, who: { chat: '777', name: '<i>Rafi</i>', username: 'rafi_shop' } } } };
+  const run = async (over) => (await runCode(d4, 'Write the answer', { json: claudeText(JSON.stringify(receipt(over))), refs, store })).json;
+  const a = await run({ vendor_name: 'A & <b>B</b>' });
+  assert.equal(a.chat, '777');
+  assert.match(a.text, /<b>A &amp; &lt;b&gt;B&lt;\/b&gt;<\/b>/);
+  assert.match(a.text, /1\. Tea: 2 × 200 = 400/);
+  assert.match(a.text, /Total: 540 BDT/);
+  assert.match(a.text, /Food &amp; groceries/);
+  assert.match(a.text, /✅ The items add up/);
+  assert.doesNotMatch(a.text, /sent this receipt before/);
+  assert.equal(a.owner, '🧾 Receipt bot: &lt;i&gt;Rafi&lt;/i&gt; (@rafi_shop) sent a receipt.');
+  assert.match((await run({ vendor_name: 'A & <b>B</b>' })).text, /sent this receipt before/);
+  const wrong = await run({ total_amount: 640 });
+  assert.match(wrong.text, /items come to 540, the receipt says 640/);
+  assert.doesNotMatch(wrong.text, /✅/);
+  assert.match((await run({ is_receipt: false })).text, /not look like a receipt/);
+  assert.match((await runCode(d4, 'Write the answer', { json: claudeText('nope'), refs, store })).json.text, /could not read/);
+  assert.doesNotMatch(JSON.stringify(store), /777|Rafi|Tea|540/, 'only hashes are kept');
+  const long = await run({ items: Array.from({ length: 100 }, (_, i) => ({ description: '<'.repeat(200) + i, quantity: 1, unit_price: 1, line_total: 1 })) });
+  assert.ok(long.text.length <= 4096, 'fits in one Telegram message');
+  assert.equal((long.text.match(/<b>/g) || []).length, (long.text.match(/<\/b>/g) || []).length, 'no tag is cut in half');
+  assert.doesNotMatch(long.text, /&[a-z]{0,3}$|<a [^>]*$/);
+});
+
+test('demo 4: ships no token or chat id, and every dead end answers', () => {
+  for (const n of d4.nodes.filter((x) => x.credentials && x.credentials.telegramApi)) assert.equal(n.credentials.telegramApi.id, '', n.name);
+  assert.equal(nodeOf(d4, 'Tell the owner').parameters.chatId, TELEGRAM_CHAT_PLACEHOLDER);
+  assert.equal(nodeOf(d4, 'Answer').parameters.additionalFields.parse_mode, 'HTML');
+  assert.doesNotMatch(JSON.stringify(d4), /\d{8,10}:[A-Za-z0-9_-]{30,}/);
+  assert.equal(d4.connections['Get the file'].main[1][0].node, 'Failed');
+  assert.equal(d4.connections['Read with Claude'].main[1][0].node, 'Failed');
+  assert.equal(d4.connections.Failed.main[0][0].node, 'Answer');
+});
+
+// ---------- demo 5 ----------
+const d5 = files['demo-5-whatsapp-booking-bot.json'];
+const CLINIC = require('../src/clinic.json');
+const PHONE = '971500000001';
+let wamid = 0;
+// What the WhatsApp Trigger hands on: one change of Meta's webhook, plus its field.
+const wa = (message, over = {}) => ({
+  field: 'messages', messaging_product: 'whatsapp', metadata: { phone_number_id: '1112223334' },
+  contacts: [{ profile: { name: 'Sara <b>' }, wa_id: PHONE, user_id: 'AE.123' }],
+  messages: [{ from: PHONE, from_user_id: 'AE.123', id: `wamid.${++wamid}`, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', ...message }], ...over,
+});
+const split = (json) => L.splitWhatsApp(json, Date.now());
+const person = (n, text = 'hi') => ({ id: `wamid.${++wamid}`, phoneId: '1112223334', phone: String(971500000000 + n), user: '', key: `k${n}`, name: 'P', text });
+const check = (json, store) => runCode(d5, 'Check + limit', { json, store }).then((r) => r.json);
+const ai = (o) => claudeText(JSON.stringify({ reply: 'ok', lang: 'en', action: 'none', service: '', date: '', time: '', name: '', ...o }));
+const book = (asked, reply, store) => runCode(d5, 'Check + book', { json: reply, refs: { 'Check + limit': { json: asked } }, store }).then((r) => r.json);
+const firstFree = (store = {}) => { const d = L.freeSlots(CLINIC, store.bookings || [], Date.now())[1]; return { date: d.date, times: d.times }; };
+
+test('demo 5: reads text messages and button presses; statuses, groups, reactions and old messages give nothing', async () => {
+  const [m] = split(wa({ text: { body: '  Hello\n there ' } }));
+  assert.deepEqual([m.text, m.phone, m.phoneId, m.name], ['Hello there', PHONE, '1112223334', 'Sara <b>']);
+  assert.equal(split(wa({ type: 'interactive', interactive: { button_reply: { title: 'Yes' } } }))[0].text, 'Yes');
+  assert.equal(split(wa({ type: 'image', image: {} }))[0].text, '', 'a photo is passed on without text');
+  assert.deepEqual(split({ field: 'messages', metadata: { phone_number_id: '1' }, statuses: [{ status: 'read' }] }), []);
+  assert.deepEqual(split(wa({ group_id: 'g', text: { body: 'x' } })), []);
+  assert.deepEqual(split(wa({ type: 'reaction' })), []);
+  assert.deepEqual(split(wa({ text: { body: 'x' }, timestamp: String(Math.floor(Date.now() / 1000) - 7200) })), []);
+  assert.deepEqual(split(null), []);
+  const two = wa({ text: { body: 'a' } });
+  two.messages.push({ ...two.messages[0], id: 'wamid.other', from: '971500000002', from_user_id: 'AE.2' });
+  const items = await new AsyncFunction('$input', nodeOf(d5, 'One item per message').parameters.jsCode)({ all: () => [{ json: two }] });
+  assert.equal(items.length, 2);
+  assert.notEqual(items[0].json.key, items[1].json.key);
+});
+
+test('demo 5: somebody who hides the number is answered through the user id', () => {
+  const [m] = split(wa({ from: undefined, text: { body: 'hi' } }));
+  const body = L.whatsAppBody(m, 'x');
+  assert.equal(body.recipient, 'AE.123');
+  assert.equal('to' in body, false);
+  assert.equal(L.whatsAppBody(person(1), 'x').to, '971500000001');
+});
+
+test('demo 5: the same message twice is answered once; photos get a hint without the AI', async () => {
+  const store = {};
+  const p = person(1);
+  assert.equal((await check(p, store)).ask, true);
+  const again = await check(p, store);
+  assert.deepEqual([again.ask, again.say], [false, false]);
+  const photo = await check(person(1, ''), store);
+  assert.deepEqual([photo.ask, photo.say], [false, true]);
+  assert.match(photo.body.text.body, /as text/);
+});
+
+test('demo 5: 15 messages per person, 60 a day, 900 sent a month; the limit is said once', async () => {
+  const store = {};
+  for (let i = 0; i < 15; i++) assert.equal((await check(person(1), store)).ask, true);
+  assert.match((await check(person(1), store)).body.text.body, /limit is used up/);
+  assert.equal((await check(person(1), store)).say, false, 'then quiet');
+  for (let i = 0; i < 45; i++) assert.equal((await check(person(100 + i), store)).ask, true);
+  assert.equal((await check(person(999), store)).ask, false);
+  const full = {};
+  await check(person(1), full);
+  full.month.sent = 900;
+  const over = await check(person(2), full);
+  assert.deepEqual([over.ask, over.say], [false, false]);
+});
+
+test('demo 5: free times follow opening hours, notice and bookings', () => {
+  const monday = Date.UTC(2026, 11, 28, 5, 40); // 09:40 in Dubai
+  const days = L.freeSlots(CLINIC, [{ date: '2026-12-28', time: '11:00' }], monday);
+  assert.equal(days[0].date, '2026-12-28');
+  assert.deepEqual(days[0].times.slice(0, 3), ['11:30', '12:00', '12:30'], '10:00 and 10:30 are too soon, 11:00 is taken');
+  assert.equal(days[0].times.at(-1), '17:30');
+  assert.equal(days.some((d) => d.date === '2027-01-03'), false, 'closed on Sunday');
+  assert.equal(days.find((d) => d.date === '2027-01-01').times[0], '14:00', 'Friday opens later');
+  assert.equal(L.freeSlots(CLINIC, [], Date.UTC(2026, 11, 28, 21, 0))[0].date, '2026-12-29', 'after midnight in Dubai it is the next day');
+});
+
+test('demo 5: the AI gets the free times and the clinic facts, not the phone number or WhatsApp name', async () => {
+  const asked = await check(split(wa({ text: { body: 'Can I come Monday?' } }))[0], {});
+  const sent = JSON.stringify(asked.request);
+  assert.match(sent, /Free times:/);
+  assert.match(sent, /AED 250/);
+  assert.doesNotMatch(sent, /971500000001|Sara|AE\.123/);
+  assert.equal(asked.request.model, 'claude-haiku-5-5');
+});
+
+test('demo 5: books, tells the owner, writes the calendar event, and the time is gone for others', async () => {
+  const store = {};
+  const { date, times } = firstFree();
+  const asked = await check(person(1, 'yes'), store);
+  const r = await book(asked, ai({ action: 'book', service: 'cleaning', date, time: times[0], name: 'Sara Khan' }), store);
+  assert.match(r.body.text.body, /^✅ Booked \(demo\)\nTeeth cleaning, AED 250/);
+  assert.match(r.body.text.body, /made-up clinic, no real appointments/, 'the first answer says what this is');
+  assert.equal(r.add, true);
+  assert.equal(r.remove, false);
+  assert.equal(r.event.start, `${date}T${times[0]}:00+04:00`);
+  assert.equal(Date.parse(r.event.end) - Date.parse(r.event.start), 30 * 60000);
+  assert.match(r.event.id, /^[0-9a-v]{5,}$/, 'an id Google Calendar accepts');
+  assert.match(r.owner, /booked Teeth cleaning/);
+  const other = await check(person(2, 'yes'), store);
+  const no = await book(other, ai({ action: 'book', service: 'checkup', date, time: times[0], name: 'Omar' }), store);
+  assert.match(no.body.text.body, /^Sorry, that time is not free\.\nFree times:\n• /);
+  assert.equal(no.add, false);
+  assert.equal(store.bookings.length, 1);
+});
+
+test('demo 5: booking again moves the appointment, cancel removes it, and nothing is kept twice', async () => {
+  const store = {};
+  const { date, times } = firstFree();
+  const one = await book(await check(person(1), store), ai({ action: 'book', service: 'checkup', date, time: times[0], name: 'Sara' }), store);
+  const moved = await book(await check(person(1), store), ai({ action: 'book', service: 'checkup', date, time: times[1], name: 'Sara' }), store);
+  assert.match(moved.body.text.body, /^✅ Moved/);
+  assert.equal(moved.remove_id, one.event.id);
+  assert.notEqual(moved.event.id, one.event.id);
+  assert.equal(store.bookings.length, 1);
+  const same = await book(await check(person(1), store), ai({ action: 'book', service: 'checkup', date, time: times[1], name: 'Sara' }), store);
+  assert.match(same.body.text.body, /already have this/);
+  assert.equal(same.add, false);
+  const gone = await book(await check(person(1), store), ai({ action: 'cancel' }), store);
+  assert.match(gone.body.text.body, /^Cancelled: Check-up/);
+  assert.equal(gone.remove_id, moved.event.id);
+  assert.equal(store.bookings.length, 0);
+  assert.match((await book(await check(person(1), store), ai({ action: 'cancel' }), store)).body.text.body, /no appointment/);
+});
+
+test('demo 5: the sheet gets a line per booking; moving and cancelling change its status and keep the name', async () => {
+  const store = {};
+  const { date, times } = firstFree();
+  const lines = async (r) => (await new AsyncFunction('$input', nodeOf(d5, 'Lines for the sheet').parameters.jsCode)({ all: () => [{ json: r }] })).map((x) => x.json);
+  const want = (time, o = {}) => ai({ action: 'book', service: 'cleaning', date, time, name: '=HYPERLINK("x")', ...o });
+  const one = await book(await check(person(1), store), want(times[0]), store);
+  const [first, ...none] = await lines(one);
+  assert.equal(none.length, 0);
+  assert.deepEqual(Object.keys(first), ['Booking ID', 'Status', 'Date', 'Time', 'Service', 'Price', 'Name', 'WhatsApp', 'Updated']);
+  assert.deepEqual([first['Booking ID'], first.Status, first.Date, first.Time, first.Service, first.Price, first.WhatsApp],
+    [one.event.id, 'Booked', date, times[0], 'Teeth cleaning', 'AED 250', '+971500000001']);
+  assert.match(first.Updated, /^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+
+  const moved = await book(await check(person(1), store), want(times[1]), store);
+  const two = await lines(moved);
+  assert.deepEqual(two.map((r) => [r['Booking ID'], r.Status, r.Time]), [[one.event.id, 'Moved', times[0]], [moved.event.id, 'Booked', times[1]]]);
+  assert.equal('Name' in two[0], false, 'the name in the sheet is left alone');
+
+  const gone = await lines(await book(await check(person(1), store), ai({ action: 'cancel' }), store));
+  assert.deepEqual(gone.map((r) => [r['Booking ID'], r.Status, 'Name' in r]), [[moved.event.id, 'Cancelled', false]]);
+
+  for (const nothing of [ai({}), ai({ action: 'handoff' }), ai({ action: 'cancel' }), want('03:00'), claudeText('broken')]) {
+    assert.deepEqual(await lines(await book(await check(person(1), store), nothing, store)), []);
+  }
+  const p = nodeOf(d5, 'Write to sheet').parameters;
+  assert.equal(p.options.cellFormat, 'RAW', 'typed text never runs as a formula');
+  assert.deepEqual(p.columns.matchingColumns, ['Booking ID']);
+  assert.equal(p.documentId.value, 'PASTE_YOUR_GOOGLE_SHEET_URL', 'no sheet address is shipped');
+});
+
+test('demo 5: what the AI asks for is checked: closed day, past, unknown service, no name', async () => {
+  const store = {};
+  const { date, times } = firstFree();
+  for (const bad of [{ date: '2020-01-06', time: '10:00' }, { date, time: '03:00' }, { date: 'soon', time: 'x' }, { service: 'surgery' }, { name: '' }]) {
+    const r = await book(await check(person(1), store), ai({ action: 'book', service: 'checkup', date, time: times[0], name: 'Sara', ...bad }), store);
+    assert.equal(r.add, false, JSON.stringify(bad));
+    assert.doesNotMatch(r.body.text.body, /✅/);
+  }
+  assert.equal(store.bookings.length, 0);
+});
+
+test('demo 5: Arabic gets an Arabic confirmation', async () => {
+  const store = {};
+  const { date, times } = firstFree();
+  const r = await book(await check(person(1), store), ai({ lang: 'ar', action: 'book', service: 'cleaning', date, time: times[0], name: 'سارة' }), store);
+  assert.match(r.body.text.body, /تم حجز موعدك/);
+  assert.match(r.body.text.body, /تنظيف الأسنان/);
+});
+
+test('demo 5: remembers the chat, hands over to a person, and answers when Claude fails', async () => {
+  const store = {};
+  const a = await check(person(1, 'How much is cleaning?'), store);
+  await book(a, ai({ reply: 'AED 250.' }), store);
+  const b = await check(person(1, 'I want a person'), store);
+  assert.deepEqual(b.request.messages.map((m) => m.content), ['How much is cleaning?', 'AED 250.', 'I want a person']);
+  const h = await book(b, ai({ reply: 'I told the staff.', action: 'handoff' }), store);
+  assert.match(h.owner, /asks for a person/);
+  assert.equal(h.body.text.body, 'I told the staff.');
+  const c = await check(person(1, 'x'), store);
+  for (const broken of [{ error: 'timeout' }, claudeText('not json'), claudeText('', 'refusal')]) {
+    const r = await book(c, broken, store);
+    assert.match(r.body.text.body, /can't answer right now/);
+    assert.equal(r.tell, false);
+  }
+});
+
+test('demo 5: the owner note escapes the WhatsApp name', () => {
+  const note = L.clinicOwnerNote({ name: '<b>x', phone: PHONE }, true, '');
+  assert.match(note, /&lt;b&gt;x \(\+971500000001\) started a chat/);
+  assert.equal(L.clinicOwnerNote({ name: 'x', phone: PHONE }, false, ''), '');
+});
+
+test('demo 5: ships no token, app secret or chat id; calendar and Telegram cannot stop the answer', () => {
+  for (const n of d5.nodes.filter((x) => x.credentials)) for (const c of Object.values(n.credentials)) assert.equal(c.id, '', n.name);
+  assert.equal(nodeOf(d5, 'Tell the owner').parameters.chatId, TELEGRAM_CHAT_PLACEHOLDER);
+  for (const n of ['Show typing', 'Remove from calendar', 'Add to calendar', 'Tell the owner', 'Write to sheet']) assert.equal(nodeOf(d5, n).onError, 'continueRegularOutput', n);
+  assert.equal(d5.connections['Check + book'].main[0][0].node, 'Send reply', 'the patient is answered first');
+  assert.equal(d5.connections['Ask Claude'].main[1][0].node, 'Check + book', 'a failed AI call still answers');
+  assert.doesNotMatch(JSON.stringify(d5), /EAA[A-Za-z0-9]{20,}/);
+});
+
 test('daily limits reset at midnight in Dhaka', () => {
   const store = {};
   const t = Date.UTC(2026, 11, 18, 17, 59); // 23:59 in Dhaka
   assert.equal(L.takeQuota(store, 'k', { perKey: 1, perDay: 10 }, t).ok, true);
   assert.equal(L.takeQuota(store, 'k', { perKey: 1, perDay: 10 }, t).ok, false);
   assert.equal(L.takeQuota(store, 'k', { perKey: 1, perDay: 10 }, t + 2 * 60 * 1000).ok, true, 'new day in Dhaka');
+});
+
+// Found on a real phone: an English question got "Teeth cleaning (Arabic name) is AED 250".
+test('clinic bot: told to use one language per message, also in the built workflow', () => {
+  const rule = 'Use one language per message';
+  assert.ok(L.clinicSystem(require('../src/clinic.json')).includes(rule));
+  const wf = require('../workflows/demo-5-whatsapp-booking-bot.json');
+  assert.ok(wf.nodes.find((n) => n.name === 'Check + limit').parameters.jsCode.includes(rule));
 });
